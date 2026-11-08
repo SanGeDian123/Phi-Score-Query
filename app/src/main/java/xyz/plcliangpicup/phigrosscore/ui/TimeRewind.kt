@@ -56,7 +56,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.*
 
-internal val timeRewindPages = setOf(AppPage.HOME, AppPage.B30, AppPage.IMAGE, AppPage.CONSTANT_TABLE, AppPage.SETTINGS)
+internal val timeRewindPages = setOf(AppPage.HOME, AppPage.B30, AppPage.IMAGE, AppPage.SONG, AppPage.CONSTANT_TABLE, AppPage.SETTINGS)
 internal const val TIME_REWIND_DURATION_MS = 5_600L
 internal const val TIME_REWIND_RETURN_DURATION_MS = 1_100L
 private enum class RewindScene { APP, CONFIRM, TRAVEL, RETURN }

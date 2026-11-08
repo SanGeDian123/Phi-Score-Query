@@ -166,7 +166,7 @@ pub async fn render_song(
 
     // cache miss：下载/解密/解析存档本体
     let chart_constants = state.chart_constants.snapshot();
-    let parsed = decrypt_image_save_from_meta(meta, chart_constants.clone()).await?;
+    let parsed = decrypt_image_save_from_meta(meta, chart_constants.clone(), user_hash_for_cache.as_deref(), taptap_version).await?;
     // 单曲成绩聚合、排序、推分求解与文件存在性检查均为同步 CPU/FS 工作，移出 Tokio worker。
     let SongComputeOutput {
         difficulty_scores,

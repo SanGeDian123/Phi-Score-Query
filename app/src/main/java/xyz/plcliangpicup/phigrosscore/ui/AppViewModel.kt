@@ -152,6 +152,7 @@ data class AppUiState(
 )
 
 class AppViewModel(internal val repository: AppRepository) : ViewModel() {
+    internal val musicGames = MusicGameController(repository, viewModelScope)
     private companion object {
         const val SONG_CATALOG_SYNC_INTERVAL_MS = 15_000L
         const val USER_MODERATION_POLL_INTERVAL_MS = 45_000L
@@ -266,6 +267,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     fun startTimeRewind() {
         if (_state.value.timeRewindMode || _state.value.timeRewindStartedAt != null) return
         _state.update { it.copy(timeRewindConfirmation = false, timeRewindStartedAt = System.currentTimeMillis()) }
+        viewModelScope.launch { syncLegacyConstants() }
     }
 
     fun finishTimeRewind() {
@@ -317,7 +319,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     fun selectPage(page: AppPage) {
         if (_state.value.timeRewindStartedAt != null || _state.value.timeRewindConfirmation) return
         if (_state.value.timeRewindMode && page !in timeRewindPages) return
-        _state.update { it.copy(page = page) }
+        _state.update { it.copy(page = if (page == AppPage.CONSTANT_TABLE) AppPage.SONG else page) }
         if (page == AppPage.LEADERBOARD && _state.value.leaderboard == null) refreshLeaderboard()
         if (page == AppPage.RKS_TREND) {
             dismissRksTrendGuide()
@@ -475,6 +477,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
 
     private suspend fun syncSongCatalog() {
         songCatalogSyncMutex.withLock {
+            syncLegacyConstants()
             runCatching { repository.refreshSongCatalog() }
                 .onSuccess { changed ->
                     if (changed) {
@@ -491,6 +494,32 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                     // 的完整缓存，下一轮自动重试，不打断用户当前操作。
                 }
         }
+    }
+
+    private suspend fun syncLegacyConstants() {
+        try {
+            if (!repository.refreshLegacyConstants() || !_state.value.timeRewindMode) return
+            val before = _state.value.snapshot
+            val next = before?.let(repository::sanitizeSnapshot)
+            songImageJob?.cancel()
+            imageTimerJob?.cancel()
+            songImageTimerJob?.cancel()
+            _state.update { current -> current.copy(
+                snapshot = next, constantTableEntries = repository.constantTableEntries(),
+                timeRewindEpoch = current.timeRewindEpoch + 1,
+                imageFile = null, p30ImageFile = null, songImageFile = null, songResults = emptyList(),
+                isGeneratingB30Image = false, isGeneratingSongImage = false,
+                rksAnimationFrom = before?.totalRks,
+                rksDelta = next?.let { it.totalRks - (before?.totalRks ?: it.totalRks) },
+                rksDeltaEvent = current.rksDeltaEvent + 1,
+            ) }
+            val epoch = _state.value.timeRewindEpoch
+            viewModelScope.launch {
+                delay(1_200)
+                _state.update { if (it.timeRewindEpoch == epoch) it.copy(rksAnimationFrom = null) else it }
+            }
+        } catch (error: CancellationException) { throw error }
+        catch (_: Throwable) { /* Keep the last complete dataset while offline. */ }
     }
 
     fun setDarkTheme(enabled: Boolean) {
@@ -996,7 +1025,10 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                 }
                 .onFailure { error ->
                     _state.update { current ->
-                        current.copy(message = readableError(error))
+                        if (current.rksGuessGame?.gameId != gameId) current
+                        else if (error is ApiException && error.statusCode == 404) {
+                            current.copy(rksGuessGame = null, message = if (current.rksGuessGame.status == "waiting") "暂未匹配到对手，请重新匹配" else "对局已过期，请重新开始")
+                        } else current.copy(message = readableError(error))
                     }
                 }
         }
@@ -1443,6 +1475,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     }
 
     private suspend fun renderRankingImage(kind: RankingImageKind, reportError: Boolean): Boolean {
+        if (_state.value.timeRewindMode) syncLegacyConstants()
         if (_state.value.timeRewindStartedAt != null ||
             (_state.value.timeRewindMode && kind == RankingImageKind.P30)) return false
         val renderEpoch = _state.value.timeRewindEpoch
@@ -1616,6 +1649,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         if (songImageJob?.isActive == true && _state.value.songImageSongId == song.songId) return
         songImageJob?.cancel()
         songImageJob = viewModelScope.launch {
+            val renderEpoch = _state.value.timeRewindEpoch
             val style = _state.value.songScoreImageStyle
             _state.update {
                 it.copy(
@@ -1636,6 +1670,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             }
             try {
                 val file = repository.renderSongScoreImage(song, style)
+                if (_state.value.timeRewindEpoch != renderEpoch) return@launch
                 _state.update {
                     it.copy(
                         songImageSongId = song.songId,
@@ -1711,6 +1746,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     }
 
     fun logout() {
+        musicGames.closeSession()
         rksHistoryJob?.cancel()
         repository.setTimeRewindMode(false)
         b30RefreshJob?.cancel()

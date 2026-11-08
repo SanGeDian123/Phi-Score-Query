@@ -1,9 +1,8 @@
 import {
   apiError,
-  fetchPsq,
+  fetchPsqJson,
   jsonNoStore,
   readAdminToken,
-  readUpstreamJson,
 } from '@/lib/psq-server';
 
 export const dynamic = 'force-dynamic';
@@ -22,13 +21,6 @@ type DashboardResponse = {
     serverErrors: number;
     serverErrorRate: number;
   }>;
-};
-
-type Announcement = {
-  id: string;
-  title: string;
-  body: string;
-  publishedAt: string;
 };
 
 function shanghaiDate(): string {
@@ -59,18 +51,11 @@ export async function GET(request: Request): Promise<Response> {
   const range = `start=${start}&end=${today}&timezone=Asia%2FShanghai`;
 
   try {
-    const [dashboardResponse, announcementResponse] = await Promise.all([
-      fetchPsq(`/api/v2/admin/dashboard?${range}`, token),
-      fetchPsq('/api/v2/admin/announcement', token),
-    ]);
-
-    const dashboard =
-      await readUpstreamJson<DashboardResponse>(dashboardResponse);
-    const announcement = announcementResponse.ok
-      ? await readUpstreamJson<Announcement | null>(announcementResponse)
-      : announcementResponse.status === 404
-        ? null
-        : await readUpstreamJson<Announcement | null>(announcementResponse);
+    const dashboard = await fetchPsqJson<DashboardResponse>(
+      `/api/v2/admin/dashboard?${range}`,
+      token,
+      request.signal,
+    );
 
     const todayDau =
       dashboard.dau.find((row) => row.date === today)?.activeUsers ?? 0;
@@ -116,7 +101,6 @@ export async function GET(request: Request): Promise<Response> {
       requestSuccessRate,
       todayRequests: todayHttp?.total ?? 0,
       dau: dashboard.dau,
-      announcement,
     });
   } catch (error) {
     return apiError(error);

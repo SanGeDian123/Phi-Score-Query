@@ -13,6 +13,7 @@ mod profile;
 mod public_leaderboard;
 mod rks_guess;
 mod rks_guess_wins;
+mod music_games;
 mod session;
 mod submission;
 mod suggestion;
@@ -278,4 +279,8 @@ pub struct RksHistoryPage {
 #[derive(Clone)]
 pub struct StatsStorage {
     pub pool: SqlitePool,
+}
+
+impl StatsStorage {
+    pub(crate) fn chart_tag_pool(&self) -> &SqlitePool { &self.pool }
 }

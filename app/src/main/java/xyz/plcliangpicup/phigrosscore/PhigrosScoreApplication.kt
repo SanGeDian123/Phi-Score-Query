@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import xyz.plcliangpicup.phigrosscore.data.CachedImageTransition
 import xyz.plcliangpicup.phigrosscore.data.ResourceHttp
+import xyz.plcliangpicup.phigrosscore.data.ArtworkPreviewDeadline
 
 class PhigrosScoreApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
@@ -37,6 +38,6 @@ class PhigrosScoreApplication : Application(), ImageLoaderFactory {
                 .retryOnConnectionFailure(true)
                 .build()
         }
-        .components { add(SvgDecoder.Factory()) }
+        .components { add(ArtworkPreviewDeadline()); add(SvgDecoder.Factory()) }
         .build()
 }

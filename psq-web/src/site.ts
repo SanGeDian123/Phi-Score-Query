@@ -1,4 +1,4 @@
-const legacyAppPages = new Set(['home', 'scores', 'song', 'constants', 'leaderboard', 'image', 'more', 'settings', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'suggestions', 'feedback', 'moderation']);
+const legacyAppPages = new Set(['home', 'scores', 'song', 'constants', 'leaderboard', 'image', 'more', 'settings', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'analysis', 'music-guess', 'music-letter', 'suggestions', 'feedback', 'moderation']);
 
 export function isAppEntry(pathname: string, hash: string, standalone: boolean) {
   return standalone || /^\/app(?:\/|$)/.test(pathname) || (pathname === '/' && legacyAppPages.has(hash.replace(/^#/, '').split(/[/?]/)[0]));

@@ -160,8 +160,9 @@ pub async fn render_bn_user(
     let (meta, _) =
         super::save_flow::fetch_image_save_meta(source, auth.taptap_version.as_deref()).await?;
     let chart_constants = state.chart_constants.snapshot();
+    let (owner, _) = super::context::derive_image_user_identity(&auth, &bearer_state)?;
     let parsed =
-        super::save_flow::decrypt_image_save_from_meta(meta, chart_constants).await?;
+        super::save_flow::decrypt_image_save_from_meta(meta, chart_constants, owner.as_deref(), auth.taptap_version.as_deref()).await?;
     let player_avatar = parsed
         .user
         .as_ref()

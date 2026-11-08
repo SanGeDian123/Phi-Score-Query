@@ -38,3 +38,13 @@ export async function imageRequest(path: string, data: unknown) {
   if (!response.ok) { const error = await response.json().catch(() => ({})); if (response.status === 401) window.dispatchEvent(new Event('psq-auth-expired')); if (response.status === 403) window.dispatchEvent(new Event('psq-restricted')); throw new ApiError(response.status, error.detail || error.message || '成绩图生成失败'); }
   return response.blob();
 }
+
+export async function binaryRequest(path: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch('/api/backend/' + path, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-PSQ-Request': '1' }, signal });
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event('psq-auth-expired'));
+    const error = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, error.detail || error.message || '图片加载失败');
+  }
+  return response.blob();
+}

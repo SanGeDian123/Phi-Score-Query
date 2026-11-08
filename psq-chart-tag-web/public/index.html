@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive"><meta name="color-scheme" content="only light">
+  <title>谱面标签 · PSQ</title><link rel="stylesheet" href="./style.css"><script type="module" src="./app.js"></script>
+</head>
+<body>
+<main>
+  <header class="topbar"><h1><span class="brand">PSQ</span>谱面标签</h1><div class="connection"><span id="sync-state" role="status">正在读取…</span></div></header>
+  <div id="error-banner" class="error-banner" role="alert" hidden></div>
+  <section id="workspace" class="workspace" aria-label="谱面标签" hidden>
+    <section id="browser" class="browser">
+      <div class="browse-head"><h2>曲目 <span id="song-count"></span></h2><button id="refresh" class="icon-button" aria-label="刷新曲库与标签" title="刷新">↻</button></div>
+      <input id="song-search" type="search" placeholder="曲名、别名、曲师或 ID" aria-label="搜索曲目">
+      <div class="filter-row"><select id="difficulty-filter" aria-label="筛选难度"><option value="all">全部难度</option><option>EZ</option><option>HD</option><option>IN</option><option>AT</option></select><div id="status-filter" class="tabs" aria-label="标注状态"><button data-status="all" aria-pressed="true">全部</button><button data-status="missing" aria-pressed="false">待补充</button><button data-status="marked" aria-pressed="false">已标注</button></div></div>
+      <div id="song-list" class="song-list" aria-label="曲目列表"></div>
+      <footer class="pagination"><span id="page-count"></span><div><button id="previous-page" aria-label="上一页">←</button><button id="next-page" aria-label="下一页">→</button></div></footer>
+    </section>
+    <section id="chart-panel" class="chart-panel" aria-label="当前谱面">
+      <div id="chart-empty" class="empty"><span class="empty-symbol">♮</span><p>选择一张谱面</p></div>
+      <div id="chart-content" hidden>
+        <button id="back-to-songs" class="quiet mobile-back">← 曲目</button>
+        <div class="chart-heading"><div><p id="chart-composer" class="muted"></p><h2 id="chart-title"></h2></div><button id="method" class="icon-button" aria-label="标注规则" title="标注规则">i</button></div>
+        <div id="chart-difficulties" class="chart-difficulties" aria-label="选择谱面难度"></div>
+        <div class="tag-toolbar"><span>谱面标签</span><button id="new-tag" class="quiet">＋ 新增标签</button></div>
+        <div class="tag-search-row"><input id="tag-search" type="search" placeholder="搜索标签" aria-label="搜索标签"><select id="dimension-filter" aria-label="筛选能力维度"><option value="all">全部维度</option></select></div>
+        <div id="tag-list" class="tag-list" aria-label="可用标签"></div>
+        <div class="chart-footer"><span id="effective-count"></span><div><button id="previous-chart" aria-label="上一张谱面">←</button><button id="next-chart" aria-label="下一张谱面">→</button></div></div>
+      </div>
+    </section>
+  </section>
+  <section id="startup" class="welcome"><p id="startup-message" role="status">正在读取曲库…</p><button id="retry-start" class="primary" hidden>重试</button></section>
+</main>
+<dialog id="proposal-dialog" aria-labelledby="proposal-title"><form id="proposal-form"><div class="dialog-heading"><h2 id="proposal-title">新增标签</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p id="proposal-chart" class="muted"></p><label>标签名称<input id="proposal-name" required maxlength="24" autocomplete="off"></label><label>建议归属<select id="proposal-dimension" required aria-label="建议归属"></select></label><p id="proposal-error" class="error" role="alert"></p><div class="dialog-actions"><button id="proposal-submit" class="primary" type="submit">提交审核</button></div></form></dialog>
+<dialog id="info-dialog"><div class="dialog-heading"><h2 id="info-title"></h2><button class="close-dialog icon-button" aria-label="关闭">×</button></div><p id="info-text" class="info-text"></p><div class="dialog-actions"><button class="close-dialog primary">知道了</button></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+</body></html>

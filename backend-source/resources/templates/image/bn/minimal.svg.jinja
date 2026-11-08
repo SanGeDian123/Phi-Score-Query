@@ -77,7 +77,7 @@
         <text x="{{ c.badge.diff.tx }}" y="{{ c.badge.diff.ty }}" font-family="'{{ fonts.main }}', sans-serif"
               font-size="12" font-weight="800" text-anchor="middle" fill="#25302A">{{ c.badge.diff.text }}</text>
         {% for line in c.text.song_name_lines_xml %}
-          <text x="{{ c.text.song_x }}" y="{{ c.text.song_y + loop.index0 * 22 }}" class="text song">{{ line }}</text>
+          <text x="{{ c.text.song_x }}" y="{{ c.text.song_y + loop.index0 * 22 }}" class="text song"{% if c.text.song_name_lines_xml|length > 1 %} style="font-size:15px"{% endif %}>{{ line }}</text>
         {% endfor %}
         <text x="{{ c.text.score_x }}" y="{{ c.text.score_y }}" class="text score">{{ c.text.score_text }}</text>
         <text x="{{ c.text.acc_x }}" y="{{ c.text.acc_y }}" class="text muted detail">{{ c.text.acc_text_xml }}</text>
@@ -122,7 +122,7 @@
         <text x="{{ c.badge.diff.tx }}" y="{{ c.badge.diff.ty }}" font-family="'{{ fonts.main }}', sans-serif"
               font-size="12" font-weight="800" text-anchor="middle" fill="#25302A">{{ c.badge.diff.text }}</text>
         {% for line in c.text.song_name_lines_xml %}
-          <text x="{{ c.text.song_x }}" y="{{ c.text.song_y + loop.index0 * 22 }}" class="text song">{{ line }}</text>
+          <text x="{{ c.text.song_x }}" y="{{ c.text.song_y + loop.index0 * 22 }}" class="text song"{% if c.text.song_name_lines_xml|length > 1 %} style="font-size:15px"{% endif %}>{{ line }}</text>
         {% endfor %}
         <text x="{{ c.text.score_x }}" y="{{ c.text.score_y }}" class="text score">{{ c.text.score_text }}</text>
         <text x="{{ c.text.acc_x }}" y="{{ c.text.acc_y }}" class="text muted detail">{{ c.text.acc_text_xml }}</text>
@@ -133,6 +133,6 @@
 
   <text x="{{ layout.footer_padding }}" y="{{ footer.y }}" class="footer" text-anchor="start">{{ footer.generated_text_xml }}</text>
   {% if footer.custom_text_xml %}
-    <text x="{{ page.width - layout.footer_padding }}" y="{{ footer.y }}" class="footer" text-anchor="end">{{ footer.custom_text_xml }}</text>
+    <text x="{{ page.width - layout.footer_padding }}" y="{{ footer.custom_y }}" class="footer" text-anchor="end">{{ footer.custom_text_xml }}</text>
   {% endif %}
 </svg>

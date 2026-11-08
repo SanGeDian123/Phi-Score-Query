@@ -3,6 +3,7 @@ import { difficulties, fmt, grade, type Score, type Song } from './core';
 import { PRODUCT_VERSION } from './pwa';
 import chapterBackgrounds from './chapter-backgrounds.json';
 const version = 'Phi Score Query · ' + PRODUCT_VERSION;
+const website = 'https://phiscorequery.top/';
 const colors: Record<string, string> = { EZ: '#00cb67', HD: '#00bcef', IN: '#ff1616', AT: '#969696' };
 async function loadImage(url: string) {
   const image = new Image(); image.decoding = 'async';
@@ -38,7 +39,7 @@ export async function renderCheckin(record: any) {
   text(c, '今日谱面', 110, 420, 43);
   c.save(); c.beginPath(); c.roundRect(110, 450, 850, 478.125, 62); c.clip(); if (img) cover(c, img, 110, 450, 850, 478.125); else { c.fillStyle = '#2a313b'; c.fillRect(110, 450, 850, 478.125); text(c, record.chart ? '曲绘暂未加载' : '今日暂无可推分谱面', 180, 650, 48, '#fff', 760); } c.restore();
   if (record.chart) { text(c, record.chart.songName + ' [' + record.chart.difficulty + ']', 1060, 545, 46, '#fff', 760); text(c, '宜推分', 1060, 625, 45); text(c, String(record.chart.targetScore), 1060, 735, 92); text(c, fmt(record.chart.targetAccuracy, 2) + '%', 1065, 790, 46); }
-  text(c, poems[((record.quoteIndex % poems.length) + poems.length) % poems.length], 80, 979, 37, '#fff', 1760); text(c, record.date, 80, 1040, 23, '#ccc'); text(c, version, 1840, 1040, 23, '#ffffffbe', 900, 'right');
+  text(c, poems[((record.quoteIndex % poems.length) + poems.length) % poems.length], 80, 979, 37, '#fff', 1760); text(c, record.date, 80, 1040, 23, '#ccc'); text(c, version, 1840, 1010, 23, '#ffffffbe', 900, 'right'); text(c, website, 1840, 1040, 23, '#ffffffbe', 900, 'right');
   return { blob: await blob(el), artworkMissing: !!record.chart && !img };
 }
 export async function renderSong(song: Song, records: Score[], style: string) {
@@ -63,7 +64,7 @@ export async function renderSong(song: Song, records: Score[], style: string) {
       const icon = await loadImage('/grades/grade_' + grade(r.score, r.isFullCombo).toLowerCase() + '.png'); fitImage(c, icon, 2030, y + 103, 200, 152);
       text(c, fmt(r.chartConstant ?? constant, 2), 2361.5, y + 135, 44, '#fff', 190, 'center'); text(c, '↓', 2361.5, y + 187, 40, '#fff', 190, 'center'); text(c, fmt(r.rks, 2), 2361.5, y + 239, 44, '#fff', 190, 'center');
     }
-    text(c, version, 2490, 1425, 19, '#ffffffb9', 1100, 'right');
+    text(c, version + ' · ' + website, 2490, 1425, 19, '#ffffffb9', 1100, 'right');
   } else {
     const normalized = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), chapter = normalized(song.chapter || '');
     const aliases = chapter === 'single' ? ['单曲'] : chapter === 'sidestory4' ? ['extrastory'] : [];
@@ -83,7 +84,7 @@ export async function renderSong(song: Song, records: Score[], style: string) {
       const vals = [d, fmt(song.chartConstants[d.toLowerCase() as keyof Song['chartConstants']], 1), String(song.charts?.[d]?.notes ?? ''), r ? r.score.toLocaleString('en-US') : '', r ? fmt(r.accuracy, 2) + '%' : '', r ? fmt(r.rks, 2) : ''];
       vals.forEach((v, j) => { text(c, v, (columns[j] + columns[j + 1]) / 2, y + 58, sizes[j], '#000', columns[j + 1] - columns[j] - 16, 'center'); if (j > 0) { c.strokeStyle = '#0a2836'; c.lineWidth = 2; c.beginPath(); c.moveTo(columns[j], y + 15); c.lineTo(columns[j], y + 74); c.stroke(); } });
     }
-    c.restore(); text(c, version, 1970, 943, 15, '#1c2932af', 900, 'right');
+    c.restore(); text(c, version + ' · ' + website, 1970, 943, 15, '#1c2932af', 900, 'right');
   }
   return blob(el);
 }

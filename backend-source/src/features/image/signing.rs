@@ -449,9 +449,11 @@ pub fn inject_sig_footer(svg: &str, sig: &SvgSignature) -> String {
 fn build_sig_text_below(tag: &str, lines: &[String]) -> String {
     let x = parse_attr_value(tag, "x").unwrap_or("40");
     let class = parse_attr_value(tag, "class").unwrap_or("text-footer");
+    let footer_lines = parse_attr_value(tag, "data-footer-lines")
+        .and_then(|value| value.parse::<u32>().ok()).unwrap_or(1).clamp(1, 2);
     let y0 = parse_attr_value(tag, "y")
         .and_then(|v| v.parse::<f64>().ok())
-        .map_or_else(|| 600.0 - 12.0, |v| v + FOOTER_LINE_HEIGHT);
+        .map_or_else(|| 600.0 - 12.0, |v| v + FOOTER_LINE_HEIGHT * f64::from(footer_lines));
     let anchor = parse_attr_value(tag, "text-anchor");
     let anchor_attr = match anchor {
         Some(a) => format!(" text-anchor=\"{a}\""),

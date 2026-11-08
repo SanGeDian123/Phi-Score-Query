@@ -57,9 +57,9 @@ pub(super) fn generate<S: std::hash::BuildHasher>(scores: &[RenderRecord], stats
         let hint = push_map.and_then(|map| map.get(&format!("{}-{}", record.song_id, record.difficulty))).copied();
         card(&mut svg, record, &format!("#{num}"), x, y, hint, embed, public_base)?;
     }
-    let footer_y = height - 28;
+    let footer_y = height - 46;
     writeln!(svg, r##"<text x="780" y="{footer_y}" text-anchor="end" style="font-family:'{MAIN_FONT_NAME}',sans-serif;fill:#d0d7da;font-size:12px">{}</text></svg>"##,
-        escape_xml(stats.custom_footer_text.as_deref().unwrap_or("Phi Score Query"))).map_err(svg_fmt_error)?;
+        super::text::psq_footer_xml(stats.custom_footer_text.as_deref().unwrap_or("Phi Score Query"), "780", true)).map_err(svg_fmt_error)?;
     Ok(svg)
 }
 
@@ -126,7 +126,7 @@ fn layout_title(value: &str) -> (Vec<String>, f64) {
         let a = title_width(&left); let b = title_width(&right);
         Some((a.max(b) + (a - b).abs() * 0.15 + if split_word { 8.0 } else { 0.0 }, left, right))
     }).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, value.into(), String::new()));
-    let font_size = (164.0 / title_width(&left).max(title_width(&right))).clamp(8.5, 10.0);
+    let font_size = (164.0 / title_width(&left).max(title_width(&right))).clamp(8.0, 9.0);
     let mut lines = vec![left, right];
     for line in &mut lines {
         if title_width(line) * font_size > 164.0 {

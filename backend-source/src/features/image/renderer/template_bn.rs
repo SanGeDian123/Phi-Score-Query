@@ -84,6 +84,7 @@ struct HeaderCtx {
 #[derive(Debug, Clone, Serialize)]
 struct FooterCtx {
     y: f64,
+    custom_y: f64,
     generated_text_xml: String,
     custom_text_xml: Option<String>,
 }
@@ -329,7 +330,8 @@ where
     let custom_text_xml = stats
         .custom_footer_text
         .as_ref()
-        .and_then(|s| (!s.is_empty()).then_some(escape_xml(s)));
+        .and_then(|s| (!s.is_empty()).then_some(super::text::psq_footer_xml(s,
+            &(f64::from(width) - layout.footer_padding).to_string(), stats.image_title == "B19")));
 
     let ctx = BnTemplateCtx {
         page: PageCtx {
@@ -388,6 +390,7 @@ where
         cards,
         footer: FooterCtx {
             y: footer_y,
+            custom_y: footer_y - if stats.image_title == "B19" { 18.0 } else { 0.0 },
             generated_text_xml: escape_xml(&generated_text),
             custom_text_xml,
         },

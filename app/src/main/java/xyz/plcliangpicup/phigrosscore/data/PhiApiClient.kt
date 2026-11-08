@@ -2,6 +2,8 @@ package xyz.plcliangpicup.phigrosscore.data
 
 import xyz.plcliangpicup.phigrosscore.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -46,6 +48,10 @@ class PhiApiClient(
             chain.proceed(moderatedRequest)
         }
         .build()
+
+    private val gameArtworkClient = client.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -138,6 +144,72 @@ class PhiApiClient(
             .header("Authorization", "Bearer $accessToken").get().build(),
     )
 
+    suspend fun createMusicGame(accessToken: String, kind: String, mode: String, songCount: Int = 10, maxPlayers: Int = 8): MusicGameStatus = executeJson(
+        Request.Builder().url(url("api/v2/games/music")).header("Authorization", "Bearer $accessToken")
+            .post(buildJsonObject { put("kind", kind); put("mode", mode); if (kind == "guess") put("waitForArtwork", true); if (mode != "public") { put("songCount", songCount); put("maxPlayers", maxPlayers) } }.toString().toRequestBody(jsonMediaType)).build(),
+    )
+
+    suspend fun joinMusicGame(token:String,code:String):MusicGameStatus {
+        require(code.length==6 && code.all { it in '0'..'9' }) { "请输入 6 位房间号" }
+        return executeJson(Request.Builder().url(url("api/v2/games/music/join/$code")).header("Authorization","Bearer $token").post("{\"waitForArtwork\":true}".toRequestBody(jsonMediaType)).build())
+    }
+    suspend fun fetchMusicGameLeaderboard(token:String,kind:String,board:String,count:Int):MusicGameLeaderboard = executeJson(
+        Request.Builder().url(url("api/v2/games/music/leaderboard?kind=$kind&board=$board&songCount=$count")).header("Authorization","Bearer $token").get().build())
+
+    suspend fun fetchMusicGame(accessToken: String, id: String): MusicGameStatus = executeJson(
+        Request.Builder().url(url("api/v2/games/music/$id")).header("Authorization", "Bearer $accessToken").get().build(),
+    )
+
+    suspend fun musicGameAction(accessToken: String, id: String, action: String, text: String = "", slot: Int? = null): MusicGameStatus = executeJson(
+        Request.Builder().url(url("api/v2/games/music/$id/action")).header("Authorization", "Bearer $accessToken")
+            .post(buildJsonObject { put("action", action); put("text", text); slot?.let { put("slot", it) } }
+                .toString().toRequestBody(jsonMediaType)).build(),
+    )
+
+    suspend fun fetchMusicGameArtwork(accessToken: String, id: String): ByteArray = executeGameArtwork(
+        Request.Builder().url(url("api/v2/games/music/$id/artwork")).header("Authorization", "Bearer $accessToken").get().build(),
+    )
+    suspend fun fetchMusicGameArtworkSource(accessToken:String,id:String,round:Int):ByteArray=executeGameArtwork(
+        Request.Builder().url(url("api/v2/games/music/$id/artwork?source=full&round=$round"))
+            .header("Authorization","Bearer $accessToken").get().build(),
+    )
+
+    private suspend fun executeGameArtwork(request: Request): ByteArray {
+        repeat(2) { attempt ->
+            try {
+                return suspendCancellableCoroutine { continuation ->
+                    val call=gameArtworkClient.newCall(request.newBuilder().header("Accept", "image/jpeg, image/png").build())
+                    continuation.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object: okhttp3.Callback {
+                        override fun onFailure(call: okhttp3.Call, error: IOException) {
+                            if(continuation.isActive)continuation.resumeWith(Result.failure(error))
+                        }
+                        override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                            val result=runCatching { response.use {
+                                val body=it.body
+                                check((body?.contentLength() ?: 0)<=4*1024*1024) { "曲绘文件过大" }
+                                val bytes=body?.bytes() ?: ByteArray(0)
+                                if(!it.isSuccessful) {
+                                    if(it.code==403)moderationRefreshEvents.tryEmit(Unit)
+                                    val detail=runCatching {json.decodeFromString<ProblemDetails>(bytes.decodeToString())}.getOrNull()
+                                    throw ApiException(it.code,detail?.detail ?: detail?.message ?: "曲绘加载失败")
+                                }
+                                check(bytes.isNotEmpty() && bytes.size<=4*1024*1024) { "曲绘数据不可用" }
+                                bytes
+                            } }
+                            if(continuation.isActive)continuation.resumeWith(result)
+                        }
+                    })
+                }
+            } catch(error: CancellationException) { throw error }
+            catch(error: Exception) {
+                if(attempt==1 || (error !is IOException && (error !is ApiException || error.statusCode !in listOf(429,502,503,504))))throw error
+                delay(150)
+            }
+        }
+        error("曲绘加载失败")
+    }
+
     suspend fun startRksGuess(mode: String, accessToken: String): RksGuessStatus = executeJson(
         Request.Builder()
             .url(url("api/v2/games/rks-guess/match"))
@@ -189,11 +261,12 @@ class PhiApiClient(
         )
     }
 
-    suspend fun searchSongs(accessToken: String, query: String): SongSearchPage {
+    suspend fun searchSongs(accessToken: String, query: String, offset: Int = 0): SongSearchPage {
         val searchUrl = url("api/v2/songs/search").toHttpUrlOrNull()
             ?.newBuilder()
             ?.addQueryParameter("q", query)
             ?.addQueryParameter("limit", "100")
+            ?.addQueryParameter("offset", offset.toString())
             ?.build()
             ?: throw IOException("歌曲搜索地址无效")
         return executeJson(
@@ -239,6 +312,25 @@ class PhiApiClient(
             }
             throw IOException("无法连接曲库服务器，请稍后重试", lastError)
         }
+
+    internal suspend fun fetchLegacyConstants(currentVersion: String?): LegacyConstantsData? = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url("api/v2/songs/catalog?scope=time-rewind"))
+            .apply { currentVersion?.let { header("If-None-Match", "\"$it\"") } }.get().build()
+        client.newBuilder().callTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
+            .newCall(request).execute().use { response ->
+                if (response.code == 304) return@withContext null
+                if (!response.isSuccessful) throw ApiException(response.code, "旧定数同步失败")
+                require(response.header("X-PSQ-Time-Rewind") == "20250214") { "服务器未提供旧定数" }
+                val body = response.body ?: throw IOException("旧定数响应为空")
+                require(body.contentLength() <= 2 * 1024 * 1024) { "旧定数文件过大" }
+                val source = body.source()
+                require(!source.request(2L * 1024 * 1024 + 1)) { "旧定数文件过大" }
+                val bytes = source.readByteArray()
+                val data = parseLegacyConstants(bytes.toString(Charsets.UTF_8))
+                require(data.revision == response.header("X-PSQ-Time-Rewind-Revision")) { "旧定数版本校验失败" }
+                data
+            }
+    }
 
     suspend fun fetchChartAchievementRates(
         accessToken: String,
@@ -306,9 +398,12 @@ class PhiApiClient(
         style: B30ImageStyle,
         isDarkTheme: Boolean,
         timeRewind: Boolean = false,
+        legacyRevision: String? = null,
+        nickname: String? = null,
     ): ByteArray {
         val requestBody = buildJsonObject {
             put("n", if (timeRewind) { if (style == B30ImageStyle.PHI_PLUGIN) 21 else 19 } else if (style == B30ImageStyle.PHI_PLUGIN) 33 else 27)
+            nickname?.takeIf { it.isNotBlank() }?.let { put("nickname", it) }
             put("theme", if (isDarkTheme) "black" else "white")
             // 栅格图可直接读取服务端本地曲绘，避免把 30 张大图先转成 Base64 再解码。
             put("embedImages", false)
@@ -321,7 +416,7 @@ class PhiApiClient(
         }
         return executeBytes(
             Request.Builder()
-                .url(url("api/v2/image/bn?format=png&width=$width$templateQuery${if (timeRewind) "&time_rewind=true" else ""}"))
+                .url(url("api/v2/image/bn?format=png&width=$width$templateQuery${if (timeRewind) "&time_rewind=true" else ""}${legacyRevision?.let { "&time_rewind_revision=$it" }.orEmpty()}"))
                 .header("Authorization", "Bearer $accessToken")
                 .post(requestBody.toRequestBody(jsonMediaType))
                 .build(),
@@ -334,10 +429,12 @@ class PhiApiClient(
         width: Int,
         style: B30ImageStyle,
         isDarkTheme: Boolean,
+        nickname: String? = null,
     ): ByteArray {
         requireBestNImageCount(n)
         val requestBody = buildJsonObject {
             put("n", n)
+            nickname?.takeIf { it.isNotBlank() }?.let { put("nickname", it) }
             put("theme", if (isDarkTheme) "black" else "white")
             put("embedImages", false)
             put("appVersion", BuildConfig.VERSION_NAME)
@@ -362,9 +459,11 @@ class PhiApiClient(
         style: B30ImageStyle,
         isDarkTheme: Boolean,
         timeRewind: Boolean = false,
+        nickname: String? = null,
     ): ByteArray {
         check(!timeRewind) { "时间回溯模式不支持 P30" }
         val requestBody = buildJsonObject {
+            nickname?.takeIf { it.isNotBlank() }?.let { put("nickname", it) }
             put("theme", if (isDarkTheme) "black" else "white")
             put("embedImages", false)
             put("appVersion", BuildConfig.VERSION_NAME)
@@ -697,6 +796,22 @@ class PhiApiClient(
         throw finalNetworkError("安装包下载", lastError)
     }
 
+    internal suspend fun renderComprehensiveAnalysis(token: String, analysis: ComprehensiveAnalysis): ByteArray {
+        val encode = { value: String -> java.net.URLEncoder.encode(value, "UTF-8") }
+        val query = "format=png&width=1200&app_version=${encode(BuildConfig.VERSION_NAME)}" +
+            "&version=${analysis.version}&data_version=${analysis.dataVersion}&algorithm_version=${encode(analysis.algorithmVersion)}" +
+            analysis.saveUpdatedAt?.let { "&save_updated_at=${encode(it)}" }.orEmpty()
+        return executeBytes(Request.Builder().url(url("api/v2/analysis/comprehensive/image?$query"))
+            .header("Authorization", "Bearer $token").get().build())
+    }
+
+    internal suspend fun chartTagRequest(token: String, path: String, body: String? = null, method: String = "GET"): String {
+        require(path.startsWith("chart-tags/") || path == "analysis/comprehensive")
+        val request = Request.Builder().url(url("api/v2/$path")).header("Authorization", "Bearer $token")
+        if (body == null) request.get() else request.method(method, body.toRequestBody(jsonMediaType))
+        return executeBytes(request.build()).decodeToString()
+    }
+
     private fun url(path: String): String = baseUrl.trimEnd('/') + "/" + path.trimStart('/')
 
     private fun resolveMediaUrl(value: String?): String? = value?.takeIf(String::isNotBlank)?.let {
@@ -742,6 +857,10 @@ class PhiApiClient(
                             (response.header("X-PSQ-Time-Rewind") != "20250214" ||
                                 response.header("X-PSQ-Time-Rewind-Rules") != TIME_REWIND_P1_RULES)) {
                             throw ApiException(409, "请先更新服务端，以统一时间回溯 P1 选择规则")
+                        }
+                        request.url.queryParameter("time_rewind_revision")?.let { expected ->
+                            if (response.header("X-PSQ-Time-Rewind-Revision") != expected)
+                                throw ApiException(409, "旧定数已更新，请重新生成")
                         }
                         return@withContext bytes
                     }

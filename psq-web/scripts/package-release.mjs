@@ -12,6 +12,10 @@ const target = join(parent, 'PSQ-PWA-' + release.webBuild.replace(/\+/g, '-'));
 await mkdir(parent, { recursive: true });
 await mkdir(target); // Do not replace an earlier artifact.
 for (const name of ['README.md', 'DEPLOY.md', 'LICENSE', 'NOTICE', '.env.example', 'release.config.json', 'access.config.json', 'ROUTES.md', 'Start-PSQWeb.ps1', 'Start-PSQWeb.cmd', 'Start-PSQWeb.sh', 'deploy']) await cp(join(root, name), join(target, name), { recursive: true });
+await mkdir(join(target, 'docs'));
+await cp(join(root, '..', 'docs', 'CHART-TAGS-ANALYSIS.md'), join(target, 'docs', 'CHART-TAGS-ANALYSIS.md'));
+const packagedReadme = await readFile(join(target, 'README.md'), 'utf8');
+await writeFile(join(target, 'README.md'), packagedReadme.replace('../docs/CHART-TAGS-ANALYSIS.md', 'docs/CHART-TAGS-ANALYSIS.md'));
 await cp(dist, join(target, 'dist'), { recursive: true });
 await mkdir(join(target, 'server'));
 for (const name of ['index.mjs', 'session.mjs', 'proxy-policy.mjs', 'avatar.mjs', 'access-policy.mjs']) await cp(join(root, 'server', name), join(target, 'server', name));

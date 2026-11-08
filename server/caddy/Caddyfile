@@ -110,6 +110,17 @@ api.plc-liangpi-cup.xyz {
 		}
 	}
 
+	@musicGamesApi path /api/v2/games/music /api/v2/games/music/*
+	handle @musicGamesApi {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:3939 {
+			header_up -X-Exchange-Secret
+			header_up -X-OpenApi-Token
+		}
+	}
+
 	@dailyCheckinApi path /api/v2/checkin /api/v2/checkin/leaderboard
 	handle @dailyCheckinApi {
 		request_body {
@@ -156,6 +167,17 @@ api.plc-liangpi-cup.xyz {
 		}
 	}
 
+	@chartTagAdminApi path /api/v2/admin/chart-tags /api/v2/admin/chart-tags/actions /api/v2/admin/chart-tags/chart
+	handle @chartTagAdminApi {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy 127.0.0.1:3939 {
+			header_up -X-Exchange-Secret
+			header_up -X-OpenApi-Token
+		}
+	}
+
 	@adminConsoleApi path /api/v2/admin/dashboard /api/v2/admin/announcement /api/v2/admin/announcements /api/v2/admin/announcements/* /api/v2/admin/feedback /api/v2/admin/feedback/*
 	handle @adminConsoleApi {
 		request_body {
@@ -175,6 +197,16 @@ api.plc-liangpi-cup.xyz {
  /api/v2/songs/search \
  /api/v2/songs/catalog \
  /api/v2/songs/achievement-rates \
+ /api/v2/chart-tags/catalog \
+ /api/v2/chart-tags/summary \
+ /api/v2/chart-tags/community/session \
+ /api/v2/chart-tags/community/chart \
+ /api/v2/chart-tags/community/proposals \
+ /api/v2/chart-tags/chart \
+ /api/v2/chart-tags/vote \
+ /api/v2/chart-tags/proposals \
+ /api/v2/analysis/comprehensive \
+ /api/v2/analysis/comprehensive/image \
  /api/v2/leaderboard/rks/top \
  /api/v2/leaderboard/rks/by-rank \
  /api/v2/leaderboard/rks/me \

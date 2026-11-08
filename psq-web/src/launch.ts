@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import access from '../access.config.json';
+import { requestTimeout } from './timeout';
 import { areNewWebLoginsEnabled, isWebsiteOpen, type AccessPolicy } from '../server/access-policy.mjs';
 
 export function useLaunchState(synchronize = true) {
@@ -37,12 +38,13 @@ export function useLaunchState(synchronize = true) {
     let active = true;
     const sync = async () => {
       if (document.hidden) return;
+      const timeout = requestTimeout(8000);
       try {
-        const reply = await fetch('/api/auth/status', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        const reply = await fetch('/api/auth/status', { credentials: 'same-origin', cache: 'no-store', signal: timeout.signal });
         if (!reply.ok) throw new Error('Unavailable');
         const status = await reply.json();
         if (active) syncStatus(status);
-      } catch { if (active) setClock(previous => ({ ...previous, resolved: true, unavailable: true })); }
+      } catch { if (active) setClock(previous => ({ ...previous, resolved: true, unavailable: true })); } finally { timeout.dispose(); }
     };
     sync(); document.addEventListener('visibilitychange', sync); window.addEventListener('online', sync);
     return () => { active = false; document.removeEventListener('visibilitychange', sync); window.removeEventListener('online', sync); };

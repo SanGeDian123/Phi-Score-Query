@@ -75,7 +75,7 @@ private fun RksGuessWinRow(row: xyz.plcliangpicup.phigrosscore.data.RksGuessWinR
         Text(row.rank.toString(), color = if (row.rank <= 3) AppAccent else AppTextMuted,
             fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 22.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(row.nickname + if (row.isMe) " · 我" else "", fontWeight = FontWeight.Medium,
+            Text(row.nickname, fontWeight = FontWeight.Medium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
             Text("单人 ${row.singleWins} · 匹配 ${row.publicWins}", color = AppTextMuted, fontSize = 11.sp)
         }

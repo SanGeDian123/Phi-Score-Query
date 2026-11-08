@@ -35,6 +35,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -282,6 +283,7 @@ fun FeedbackHost(repository: AppRepository, isLoggedIn: Boolean) {
             else -> FeedbackNavigation.destination.value = null
         }
     }
+    val feedbackStates = rememberSaveableStateHolder()
     BackHandler(enabled = destination != null) { close() }
     AnimatedVisibility(
         visible = destination != null && isLoggedIn,
@@ -303,6 +305,7 @@ fun FeedbackHost(repository: AppRepository, isLoggedIn: Boolean) {
                     label = "feedback-page",
                     modifier = Modifier.widthIn(max = AppReadableMaxWidth).fillMaxSize(),
                 ) { page ->
+                    feedbackStates.SaveableStateProvider(page) {
                     FeatureScaffold(
                         title = when (page) { "create" -> "提交反馈"; "detail" -> "反馈详情"; else -> "我的反馈" },
                         onBack = { close() },
@@ -337,6 +340,7 @@ fun FeedbackHost(repository: AppRepository, isLoggedIn: Boolean) {
                 }
             }
         }
+    }
     }
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.BottomCenter) {
         SnackbarHost(snackbar, modifier = Modifier.widthIn(max = AppReadableMaxWidth).padding(16.dp))

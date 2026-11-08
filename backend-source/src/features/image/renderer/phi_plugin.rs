@@ -25,6 +25,7 @@ use super::text::escape_xml;
 use super::{MAIN_FONT_NAME, PlayerStats, RenderRecord};
 
 mod histogram;
+pub(super) mod comprehensive;
 
 // The upstream Phi-Plugin HTML is authored on a 1200 px canvas. These values
 // intentionally mirror b19.css instead of sharing the dimensions of the other
@@ -189,9 +190,9 @@ where
     writeln!(
         svg,
         r##"<text x="{x}" y="{y}" class="footer">{}</text></svg>"##,
-        escape_xml(footer),
+        super::text::psq_footer_xml(footer, &(WIDTH - 26).to_string(), !is_best_n),
         x = WIDTH - 26,
-        y = total_height - 15,
+        y = total_height - if is_best_n { 15 } else { 33 },
     )
     .map_err(svg_fmt_error)?;
     Ok(svg)
@@ -594,7 +595,7 @@ fn push_acc_text(hint: Option<engine::PushAccHint>) -> String {
 fn layout_song_title(title: &str) -> (Vec<String>, f64) {
     const TITLE_WIDTH: f64 = 180.0;
     const NORMAL_FONT_SIZE: f64 = 15.0;
-    const WRAPPED_MAX_FONT_SIZE: f64 = 13.0;
+    const WRAPPED_MAX_FONT_SIZE: f64 = 12.0;
     const MIN_FONT_SIZE: f64 = 8.5;
 
     let title = title.trim();
@@ -645,6 +646,13 @@ fn layout_song_title(title: &str) -> (Vec<String>, f64) {
     } else {
         vec![left, right]
     };
+    let lines=lines.into_iter().map(|mut line| {
+        if title_visual_width(&line)*font_size > TITLE_WIDTH {
+            while !line.is_empty() && title_visual_width(&format!("{line}…"))*font_size > TITLE_WIDTH {line.pop();}
+            line.push('…');
+        }
+        line
+    }).collect();
     (lines, font_size)
 }
 

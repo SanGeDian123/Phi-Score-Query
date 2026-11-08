@@ -27,15 +27,15 @@ data class CheckinRenderResult(val file: File, val artworkMissing: Boolean = fal
 class CheckinImageRenderer(private val context: Context) {
     private suspend fun loadArtwork(songId: String): Bitmap? = coroutineScope {
         val originalUrl = "${BuildConfig.API_BASE_URL.trimEnd('/')}/_ill/ill/${Uri.encode(songId)}.png"
-        suspend fun fetch(url: String, key: String): Bitmap? = withTimeoutOrNull(10_000L) {
+        suspend fun fetch(url: String, key: String): Bitmap? = withTimeoutOrNull(5_000L) {
             val request = ImageRequest.Builder(context).data(url)
                 .diskCacheKey(key).memoryCacheKey("checkin-software-$key")
                 .allowHardware(false).allowRgb565(false).size(1280, 720).build()
             ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }
-        val preview = async { fetch("$originalUrl?preview=1", "checkin-preview-v1-$songId") }
+        val preview = async { fetch("$originalUrl?preview=1", "illustration-preview-v2-$songId") }
         // Hedge a stalled preview, while retaining the original disk cache and old-server support.
-        val original = async { delay(1_200L); fetch(originalUrl, "illustration-full-$songId") }
+        val original = async { delay(250L); fetch(originalUrl, "illustration-full-$songId") }
         try {
             select<Bitmap?> {
                 preview.onAwait { it ?: original.await() }
@@ -47,12 +47,12 @@ class CheckinImageRenderer(private val context: Context) {
     suspend fun render(record: CheckinRecord): CheckinRenderResult = withContext(Dispatchers.IO) {
         val dir=File(context.cacheDir,"checkin").apply { mkdirs() }
         val key=java.security.MessageDigest.getInstance("SHA-256").digest(record.toString().toByteArray()).joinToString("") { "%02x".format(it) }
-        val completeFile=File(dir,"checkin-v7-$key.png")
+        val completeFile=File(dir,"checkin-v9-$key.png")
         if(completeFile.isFile && completeFile.length()>0) return@withContext CheckinRenderResult(completeFile)
         val artwork = record.chart?.let { loadArtwork(it.songId) }
         val missing = record.chart != null && artwork == null
         // A placeholder never becomes the final cached card; retry can still restore the artwork.
-        val file = if (missing) File(dir, "checkin-v7-$key-pending.png") else completeFile
+        val file = if (missing) File(dir, "checkin-v9-$key-pending.png") else completeFile
         val bitmap = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -128,7 +128,8 @@ class CheckinImageRenderer(private val context: Context) {
             if (!missing) text("继续享受音乐，明日再会",180f,710f,30f,maxWidth=760f)
         }
         record.chart?.let {
-            text("${it.songName} [${it.difficulty}]",1060f,545f,46f,maxWidth=760f)
+            val title=fitImageTitle("${it.songName} [${it.difficulty}]",paint,760f,46f,39f)
+            title.lines.forEachIndexed {index,line->text(line,1060f,if(title.lines.size==1)545f else 505f+index*(title.size+8f),title.size,maxWidth=760f)}
             text("宜推分",1060f,625f,45f)
             text(it.targetScore.toString(),1060f,735f,92f)
             text(String.format(Locale.US,"%.2f%%",it.targetAccuracy),1065f,790f,46f)
@@ -137,12 +138,10 @@ class CheckinImageRenderer(private val context: Context) {
         text(record.date,80f,1040f,23f,Color.LTGRAY)
         val watermark = "Phi Score Query · ${BuildConfig.VERSION_NAME}"
         paint.color=Color.argb(190,255,255,255);paint.textSize=23f
-        canvas.drawText(watermark,1840f-paint.measureText(watermark),1040f,paint)
-        val temporary = File.createTempFile("checkin-", ".tmp", dir)
-        try {
-            temporary.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
-            java.nio.file.Files.move(temporary.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        } finally { temporary.delete(); bitmap.recycle() }
+        canvas.drawText(watermark,1840f-paint.measureText(watermark),1010f,paint)
+        val website = "https://phiscorequery.top/"
+        canvas.drawText(website,1840f-paint.measureText(website),1040f,paint)
+        try {writeReportPng(bitmap,file)} finally {bitmap.recycle()}
         CheckinRenderResult(file, missing)
     }
 }

@@ -34,13 +34,68 @@ class AppRepository(
     private val cacheStore = CacheStore(context, json)
     private val songCatalog = SongCatalog(context)
     private val songScoreImageRenderer = SongScoreImageRenderer(appContext)
+    private val analysisImageRenderer by lazy { AnalysisImageRenderer(appContext) }
     private val preferences = context.getSharedPreferences("app_preferences", Context.MODE_PRIVATE)
     @Volatile private var activeUnknownSongIds: Set<String> = emptySet()
     private val refreshMutex = Mutex()
+    private val legacyConstantsMutex = Mutex()
 
     init {
+        cacheStore.rewindRevision = songCatalog.rewindConstants.revision
         activeUnknownSongIds = preferences.getStringSet("active_unknown_song_ids", emptySet<String>()).orEmpty().toSet()
         songCatalog.setHiddenSongIds(activeUnknownSongIds)
+    }
+
+    // JWT subject is used only to isolate local caches; the server authenticates every operation.
+    internal val chartTagOwner: String? get() = runCatching {
+        val payload = sessionStore.read()?.accessToken?.split('.')?.getOrNull(1) ?: return@runCatching null
+        val value = org.json.JSONObject(String(android.util.Base64.decode(payload, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP), Charsets.UTF_8)).getString("sub")
+        value.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,160}")) }
+    }.getOrNull()
+    internal suspend fun chartTagRequest(path: String, body: String? = null, method: String = "GET"): String =
+        authenticatedCall { token -> api.chartTagRequest(token, path, body, method) }
+    internal suspend fun prefetchAnalysisArtwork(analysis:ComprehensiveAnalysis) = analysisImageRenderer.prefetch(analysis)
+    private fun analysisImageDirectory(owner: String): java.io.File {
+        require(owner.matches(Regex("[A-Za-z0-9_-]{1,160}")))
+        return java.io.File(appContext.filesDir, "analysis-images/$owner")
+    }
+    internal fun cachedAnalysisImage(owner: String, analysis: ComprehensiveAnalysis?): java.io.File? = runCatching {
+        if (owner != chartTagOwner || analysis == null || timeRewindMode) return@runCatching null
+        val directory = analysisImageDirectory(owner)
+        val revision = java.io.File(directory, "revision.txt")
+        java.io.File(directory, "latest.png").takeIf { it.isFile && revision.readText() == analysis.imageRevision() }
+    }.getOrNull()
+    internal suspend fun renderComprehensiveAnalysis(owner: String, analysis: ComprehensiveAnalysis, snapshot: B30Snapshot, offline: Boolean, progress: (Float) -> Unit): AnalysisImageResult {
+        check(!timeRewindMode && owner == chartTagOwner) { "当前账号已切换，请重新打开综合分析" }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            check(!timeRewindMode && owner == chartTagOwner) { "当前账号已切换，请重新打开综合分析" }
+            val directory = analysisImageDirectory(owner).apply { mkdirs() }
+            val revision = java.io.File(directory, "revision.txt")
+            // A new renderer revision invalidates the old low-resolution server image.
+            revision.delete()
+            val file = java.io.File(directory, "latest.png")
+            val result = analysisImageRenderer.render(analysis,snapshot,file,offline,progress)
+            check(!timeRewindMode && owner == chartTagOwner) { "当前账号已切换，请重新打开综合分析" }
+            java.io.File(directory,"artwork-missing.txt").writeText(result.artworkMissing.toString())
+            revision.writeText(analysis.imageRevision())
+            result
+        }
+    }
+    internal fun analysisImageArtworkMissing(owner: String): Boolean = runCatching {
+        owner == chartTagOwner && java.io.File(analysisImageDirectory(owner),"artwork-missing.txt").readText().toBoolean()
+    }.getOrDefault(false)
+    internal fun readChartTagCache(owner: String, name: String): String? = runCatching {
+        require(owner.matches(Regex("[A-Za-z0-9_-]{1,160}")) && name.matches(Regex("[A-Za-z0-9_-]{1,200}")))
+        java.io.File(appContext.filesDir, "chart-tags/$owner/$name.json").takeIf { it.exists() }?.readText()
+    }.getOrNull()
+    internal suspend fun writeChartTagCache(owner: String, name: String, value: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (chartTagOwner != owner) return@withContext
+        require(owner.matches(Regex("[A-Za-z0-9_-]{1,160}")) && name.matches(Regex("[A-Za-z0-9_-]{1,200}")))
+        val file = java.io.File(appContext.filesDir, "chart-tags/$owner/$name.json")
+        file.parentFile?.mkdirs()
+        val atomic = android.util.AtomicFile(file)
+        val stream = atomic.startWrite()
+        try { stream.write(value.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) } catch (error: Throwable) { atomic.failWrite(stream); throw error }
     }
 
     val hasSession: Boolean get() = sessionStore.hasSession()
@@ -49,6 +104,13 @@ class AppRepository(
     val unknownTrackIds: Set<String> get() = activeUnknownSongIds
     fun isSongVisible(songId: String): Boolean = songCatalog.isVisible(songId)
     val timeRewindMode: Boolean get() = songCatalog.timeRewindMode
+    val timeRewindRevision: String get() = songCatalog.rewindConstants.revision
+    suspend fun refreshLegacyConstants(): Boolean = legacyConstantsMutex.withLock {
+        val data = api.fetchLegacyConstants(timeRewindRevision) ?: return@withLock false
+        val changed = songCatalog.rewindConstants.install(data)
+        cacheStore.rewindRevision = timeRewindRevision
+        changed
+    }
     fun setTimeRewindMode(enabled: Boolean) { songCatalog.timeRewindMode = enabled }
     val shouldShowTimeRewindReminder: Boolean get() = !preferences.getBoolean("time_rewind_exit_reminder_shown", false)
     fun markTimeRewindReminderShown() { preferences.edit().putBoolean("time_rewind_exit_reminder_shown", true).apply() }
@@ -115,7 +177,16 @@ class AppRepository(
         val normalized = query.trim()
         if (normalized.isEmpty()) return emptyList()
         val localMatches = songCatalog.search(normalized, limit = 100)
-        val remoteMatches = authenticatedCall { token -> api.searchSongs(token, normalized).items }
+        val remoteMatches = authenticatedCall { token ->
+            val found = mutableListOf<RemoteSongInfo>()
+            var offset = 0
+            do {
+                val page = api.searchSongs(token, normalized, offset)
+                found.addAll(page.items)
+                offset += page.items.size
+            } while (page.hasMore && page.items.isNotEmpty() && offset < 10000)
+            found
+        }
             .filter { songCatalog.isVisible(it.id) }
             .map { remote -> songCatalog[remote.id] ?: songCatalog.resolveRemote(remote) }
         return (remoteMatches + localMatches).distinctBy(SongInfo::id)
@@ -417,6 +488,16 @@ class AppRepository(
     suspend fun checkinLeaderboard(): CheckinLeaderboard =
         authenticatedCall { token -> api.checkinLeaderboard(token) }
 
+    suspend fun createMusicGame(kind: String, mode: String, count:Int=10, maxPlayers:Int=8): MusicGameStatus =
+        authenticatedCall { api.createMusicGame(it, kind, mode, count, maxPlayers) }
+    suspend fun joinMusicGame(code:String):MusicGameStatus = authenticatedCall { api.joinMusicGame(it,code) }
+    suspend fun musicGameLeaderboard(kind:String,board:String,count:Int):MusicGameLeaderboard = authenticatedCall { api.fetchMusicGameLeaderboard(it,kind,board,count) }
+    suspend fun fetchMusicGame(id: String): MusicGameStatus = authenticatedCall { api.fetchMusicGame(it, id) }
+    suspend fun musicGameAction(id: String, action: String, text: String = "", slot: Int? = null): MusicGameStatus =
+        authenticatedCall { api.musicGameAction(it, id, action, text, slot) }
+    suspend fun fetchMusicGameArtwork(id: String): ByteArray = authenticatedCall { api.fetchMusicGameArtwork(it, id) }
+    suspend fun fetchMusicGameArtworkSource(id:String,round:Int):ByteArray=authenticatedCall {api.fetchMusicGameArtworkSource(it,id,round)}
+
     suspend fun startRksGuess(mode: String): RksGuessStatus =
         authenticatedCall { token -> api.startRksGuess(mode, token) }.withoutUnknownTracks()
 
@@ -465,10 +546,12 @@ class AppRepository(
         width: Int = 1440,
     ): File {
         val rewind = timeRewindMode
+        val revision = if (rewind) timeRewindRevision else null
         return authenticatedCall { token ->
+            val bytes = api.renderB30(token, width.coerceIn(900, 2400), style, isDarkTheme, rewind, revision, cacheStore.readSnapshot()?.playerProfile?.nickname)
+            check(!rewind || revision == timeRewindRevision) { "旧定数已更新，请重新生成" }
             cacheStore.saveImage(
-                api.renderB30(token, width.coerceIn(900, 2400), style, isDarkTheme, rewind),
-                RankingImageKind.B30, rewind,
+                bytes, RankingImageKind.B30, rewind, revision,
             )
         }
     }
@@ -483,7 +566,7 @@ class AppRepository(
         requireBestNImageCount(n)
         return authenticatedCall { token ->
             cacheStore.saveBestNImage(
-                api.renderBestN(token, n, width.coerceIn(900, 2400), style, isDarkTheme),
+                api.renderBestN(token, n, width.coerceIn(900, 2400), style, isDarkTheme, cacheStore.readSnapshot()?.playerProfile?.nickname),
             )
         }
     }
@@ -497,7 +580,7 @@ class AppRepository(
         val rewind = timeRewindMode
         return authenticatedCall { token ->
             cacheStore.saveImage(
-                api.renderP30(token, width.coerceIn(900, 2400), style, isDarkTheme, rewind),
+                api.renderP30(token, width.coerceIn(900, 2400), style, isDarkTheme, rewind, cacheStore.readSnapshot()?.playerProfile?.nickname),
                 RankingImageKind.P30, rewind,
             )
         }
@@ -527,11 +610,11 @@ class AppRepository(
     }
 
     fun cachedSongImage(songId: String, style: SongScoreImageStyle): File =
-        songScoreImageRenderer.cachedFile(songId, style, timeRewindMode)
+        songScoreImageRenderer.cachedFile(songId, style, timeRewindMode, if (timeRewindMode) timeRewindRevision else null)
 
     suspend fun renderSongScoreImage(song: SongScoreResult, style: SongScoreImageStyle): File {
         require(songCatalog.isVisible(song.songId)) { "这首曲目尚未被后端曲库收录" }
-        return songScoreImageRenderer.render(song, style, timeRewindMode)
+        return songScoreImageRenderer.render(song, style, timeRewindMode, if (timeRewindMode) timeRewindRevision else null)
     }
 
     suspend fun deleteCachedSongImages() {
@@ -778,15 +861,9 @@ class AppRepository(
             hasUpdateComparison = hasUpdateComparison,
             unknownSongIds = unknownSongIds,
             playerProfile = toPlayerProfile(),
+            playerData = formatPlayerData(save.gameProgress?.money),
         )
     }
-
-    private fun SaveAndRksResponse.toPlayerProfile() = PlayerProfile(
-        nickname = playerNickname?.takeIf(String::isNotBlank) ?: "Phigros Player",
-        avatar = save.user?.avatar.validAvatarName()
-            ?: save.summaryParsed?.avatar.validAvatarName().orEmpty(),
-        challengeModeRank = save.summaryParsed?.challengeModeRank ?: 0,
-    )
 
     private fun B30Snapshot.withCatalogFallbacks(): B30Snapshot {
         val hiddenIds = (unknownSongIds + activeUnknownSongIds).map(String::lowercase).toSet()
@@ -897,6 +974,16 @@ class AppRepository(
             .toList()
     }
 }
+
+internal fun SaveAndRksResponse.toPlayerProfile() = PlayerProfile(
+    nickname = playerNickname?.takeIf(String::isNotBlank) ?: "Phigros Player",
+    avatar = save.user?.avatar.validAvatarName()
+        ?: save.summaryParsed?.avatar.validAvatarName().orEmpty(),
+    // 课题等级以存档正文为准；摘要可能滞后，旧接口缺少正文时再回退到摘要。
+    challengeModeRank = save.gameProgress?.challengeModeRank
+        ?: save.summaryParsed?.challengeModeRank
+        ?: 0,
+)
 
 internal fun detectUpdatedScores(
     previous: List<ScoreSnapshotEntry>,

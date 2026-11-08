@@ -15,33 +15,93 @@ import org.junit.Test
 class PhiApiClientTest {
     private val server = MockWebServer()
     private val json = Json { ignoreUnknownKeys = true }
+    @Test fun `ranking images reuse the known nickname and retain lossless output`() = runTest {
+        server.start();repeat(3){server.enqueue(MockResponse().setBody("png"))}
+        val api=PhiApiClient(server.url("/").toString(),json)
+        api.renderB30("token",1440,B30ImageStyle.CLASSIC,false,nickname="玩家")
+        api.renderP30("token",1440,B30ImageStyle.MINIMAL,false,nickname="玩家")
+        api.renderBestN("token",200,1440,B30ImageStyle.PHI_PLUGIN,true,nickname="玩家")
+        repeat(3) {
+            val request=server.takeRequest()
+            assertEquals("png",request.requestUrl?.queryParameter("format"))
+            val body=kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()).toString()
+            assertTrue(body.contains("\"nickname\":\"玩家\""))
+        }
+    }
 
     @After
     fun closeServer() {
         server.close()
     }
+    @Test fun `analysis image requests authenticated version matched PNG`() = runTest {
+        val bytes=byteArrayOf(0x89.toByte(),0x50,0x4e,0x47)
+        server.enqueue(MockResponse().setHeader("Content-Type","image/png").setBody(okio.Buffer().write(bytes)))
+        server.start()
+        val api=PhiApiClient(server.url("/").toString(),json)
+        val analysis=ComprehensiveAnalysis("best30-tags-v2",7,12,"2026-11-07T06:30:00+00:00",30,27,19.0,emptyList())
+        org.junit.Assert.assertArrayEquals(bytes,api.renderComprehensiveAnalysis("account-token",analysis))
+        val request=server.takeRequest()
+        assertEquals("GET",request.method)
+        assertEquals("Bearer account-token",request.getHeader("Authorization"))
+        assertEquals("/api/v2/analysis/comprehensive/image",request.requestUrl?.encodedPath)
+        assertEquals("1200",request.requestUrl?.queryParameter("width"))
+        assertEquals("7",request.requestUrl?.queryParameter("version"))
+        assertEquals("12",request.requestUrl?.queryParameter("data_version"))
+        assertEquals(analysis.saveUpdatedAt,request.requestUrl?.queryParameter("save_updated_at"))
+    }
 
     @Test
-    fun `player leaderboard combines legacy pages up to rank 1500`() = runTest {
-        enqueueLeaderboardPage(1, 1000, 1756)
-        enqueueLeaderboardPage(1001, 500, 1756)
+    fun `save refresh updates profile rank when only game progress changes`() = runTest {
+        for (rank in listOf(421, 551)) {
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
+                """
+                {
+                  "save": {
+                    "game_record": {},
+                    "game_progress": {"version": 4, "challenge_mode_rank": $rank},
+                    "summaryParsed": {"challenge_mode_rank": 421},
+                    "updatedAt": "2026-10-29T00:00:00Z"
+                  },
+                  "rks": {"totalRks": 15.0, "b30Charts": []}
+                }
+                """.trimIndent(),
+            ))
+        }
         server.start()
+        val api = PhiApiClient(server.url("/").toString(), json)
 
-        val result = PhiApiClient(server.url("/").toString(), json).fetchLeaderboard("access")
+        val previous = api.fetchB30("access")
+        val current = api.fetchB30("access")
 
-        assertEquals(1756, result.total)
-        assertEquals((1..1500).toList(), result.items.map { it.rank })
-        assertEquals(2, server.requestCount)
-        val first = server.takeRequest()
-        val second = server.takeRequest()
-        assertEquals("1000", first.requestUrl?.queryParameter("limit"))
-        assertEquals(null, first.requestUrl?.queryParameter("offset"))
-        assertEquals("500", second.requestUrl?.queryParameter("limit"))
-        assertEquals("1000", second.requestUrl?.queryParameter("offset"))
-        listOf(first, second).forEach { request ->
-            assertEquals("/api/v2/leaderboard/rks/top", request.requestUrl?.encodedPath)
-            assertEquals("true", request.requestUrl?.queryParameter("lite"))
+        assertEquals(previous.rks, current.rks)
+        assertEquals(previous.save.updatedAt, current.save.updatedAt)
+        assertEquals(421, previous.toPlayerProfile().challengeModeRank)
+        assertEquals(551, current.toPlayerProfile().challengeModeRank)
+        repeat(2) {
+            val request = server.takeRequest()
+            assertEquals("/api/v2/save", request.requestUrl?.encodedPath)
+            assertEquals("true", request.requestUrl?.queryParameter("calculate_rks"))
             assertEquals("Bearer access", request.getHeader("Authorization"))
+        }
+    }
+
+    @Test
+    fun `player leaderboard combines legacy pages up to rank 3000`() = runTest {
+        enqueueLeaderboardPage(1,1000,3256)
+        enqueueLeaderboardPage(1001,1000,3256)
+        enqueueLeaderboardPage(2001,1000,3256)
+        server.start()
+        val result=PhiApiClient(server.url("/").toString(),json).fetchLeaderboard("access")
+        assertEquals(3256,result.total)
+        assertEquals((1..3000).toList(),result.items.map{it.rank})
+        assertEquals(3,server.requestCount)
+        repeat(3) {index->
+            val request=server.takeRequest()
+            assertEquals("1000",request.requestUrl?.queryParameter("limit"))
+            assertEquals(if(index==0)null else (index*1000).toString(),request.requestUrl?.queryParameter("offset"))
+            assertEquals("/api/v2/leaderboard/rks/top",request.requestUrl?.encodedPath)
+            assertEquals("true",request.requestUrl?.queryParameter("lite"))
+            assertEquals("Bearer access",request.getHeader("Authorization"))
         }
     }
 

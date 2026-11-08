@@ -30,7 +30,9 @@ import { Line, LineChart, Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'r
 
 import { FeedbackPanel } from '@/components/feedback-panel';
 import { LanAccessButton, LanAccessCard } from '@/components/lan-access';
+import { ChartTagPanel } from '@/components/chart-tag-panel';
 import { SongAliasPanel } from '@/components/song-alias-panel';
+import { TrendDataTable } from '@/components/trend-data-table';
 import { UserManagementPanel } from '@/components/user-management';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -112,7 +114,6 @@ type DashboardData = {
   todayRequests: number;
   userCountTrend: UserCountRow[];
   dau: DauRow[];
-  announcement: Announcement | null;
 };
 
 const chartConfig = {
@@ -439,17 +440,6 @@ export default function Home() {
               : [saved, ...current],
           ),
         );
-        setData((current) =>
-          !current
-            ? current
-            : {
-                ...current,
-                announcement:
-                  isUpdate && current.announcement?.id !== saved.id
-                    ? current.announcement
-                    : saved,
-              },
-        );
         setAnnouncementMessage({
           type: 'success',
           text: isUpdate
@@ -590,6 +580,7 @@ export default function Home() {
               <Tags />
               曲目别名
             </Button>
+            <Button variant="ghost" className="h-11 w-full justify-start gap-3 px-3 text-muted-foreground" onClick={() => document.getElementById('chart-tags')?.scrollIntoView({ behavior: 'smooth' })}><Tags />谱面标签</Button>
           </nav>
 
           <div className="mt-auto rounded-2xl border border-primary/10 bg-primary/[0.035] p-4">
@@ -683,6 +674,7 @@ export default function Home() {
                 { id: 'announcement', label: '公告', icon: BellRing },
                 { id: 'user-management', label: '用户管理', icon: Users },
                 { id: 'song-aliases', label: '曲目别名', icon: Tags },
+                { id: 'chart-tags', label: '谱面标签', icon: Tags },
                 { id: 'feedback', label: '反馈', icon: Send },
               ].map(({ id, label, icon: Icon }) => (
                 <Button
@@ -822,6 +814,10 @@ export default function Home() {
                     <ChartTooltip content={<ChartTooltipContent/>}/><Line type="monotone" dataKey="count" stroke="var(--psq-mint)" strokeWidth={2} dot={{r:3}}/>
                   </LineChart>
                 </ChartContainer> : <p className="py-12 text-center text-sm text-muted-foreground">{connected ? '签到统计暂不可用，请先升级后端' : '连接服务器后查看签到趋势'}</p>}
+                <TrendDataTable
+                  label="签到人数"
+                  rows={(data?.checkinTrend ?? []).map((row) => ({ date: row.date, value: row.count }))}
+                />
               </CardContent>
             </Card>
             <div className="psq-rise psq-rise-delay-2 mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(360px,.75fr)]">
@@ -832,7 +828,7 @@ export default function Home() {
                   </CardTitle>
                   <CardDescription>近 14 日去重活跃用户趋势</CardDescription>
                 </CardHeader>
-                <CardContent className="relative px-2 pb-2 sm:px-4">
+                <CardContent className="relative px-2 pb-4 sm:px-4">
                   {chartData.length > 0 ? (
                     <ChartContainer
                       className="h-[240px] w-full sm:h-[300px]"
@@ -908,6 +904,10 @@ export default function Home() {
                       </div>
                     </div>
                   )}
+                  <TrendDataTable
+                    label="活跃用户数"
+                    rows={chartData.map((row) => ({ date: row.date, value: row.activeUsers }))}
+                  />
                 </CardContent>
               </Card>
 
@@ -920,7 +920,7 @@ export default function Home() {
                     近 14 日排行榜已登记用户累计数量
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="relative px-2 pb-2 sm:px-4">
+                <CardContent className="relative px-2 pb-4 sm:px-4">
                   {userCountChartData.length > 0 ? (
                     <ChartContainer
                       className="h-[240px] w-full sm:h-[300px]"
@@ -996,6 +996,10 @@ export default function Home() {
                       </div>
                     </div>
                   )}
+                  <TrendDataTable
+                    label="总用户数"
+                    rows={userCountChartData.map((row) => ({ date: row.date, value: row.totalUsers }))}
+                  />
                 </CardContent>
               </Card>
 
@@ -1167,6 +1171,8 @@ export default function Home() {
             <UserManagementPanel token={token} connected={connected} />
 
             <SongAliasPanel token={token} connected={connected} />
+
+            <ChartTagPanel token={token} connected={connected} />
 
             <FeedbackPanel token={token} connected={connected} />
 

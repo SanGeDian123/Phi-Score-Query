@@ -11,7 +11,9 @@ class CacheStore(private val context: Context, private val json: Json) {
     private val songCatalogFile = File(context.filesDir, "cache/song-catalog.json")
     val imageFile = File(context.filesDir, "b30/latest.png")
     private val legacyRewindImageFile = File(context.filesDir, "time-rewind/b30.png")
-    val rewindImageFile = File(context.filesDir, "time-rewind/b19-$TIME_REWIND_P1_RULES.png")
+    @Volatile var rewindRevision: String? = null
+    private fun rewindImageFor(revision: String?) = File(context.filesDir, "time-rewind/b19-$TIME_REWIND_P1_RULES${revision?.let { "-${it.take(16)}" }.orEmpty()}.png")
+    val rewindImageFile: File get() = rewindImageFor(rewindRevision)
     val rewindP30ImageFile = File(context.filesDir, "time-rewind/p30.png")
     val bestNImageFile = File(context.filesDir, "b30/best-n.png")
     private val legacyP30ImageFile = File(context.filesDir, "p30/latest.png")
@@ -54,8 +56,8 @@ class CacheStore(private val context: Context, private val json: Json) {
         }.getOrNull()
     }
 
-    suspend fun saveImage(bytes: ByteArray, kind: RankingImageKind, timeRewind: Boolean = false): File = withContext(Dispatchers.IO) {
-        val destination = if (timeRewind) { if (kind == RankingImageKind.B30) rewindImageFile else rewindP30ImageFile }
+    suspend fun saveImage(bytes: ByteArray, kind: RankingImageKind, timeRewind: Boolean = false, legacyRevision: String? = rewindRevision): File = withContext(Dispatchers.IO) {
+        val destination = if (timeRewind) { if (kind == RankingImageKind.B30) rewindImageFor(legacyRevision) else rewindP30ImageFile }
         else if (kind == RankingImageKind.B30) imageFile else p30ImageFile
         saveBytes(bytes, destination)
     }

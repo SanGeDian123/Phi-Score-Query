@@ -66,7 +66,7 @@ export function makeSnapshot(response: any, songs: Song[], previous?: Snapshot |
     const o = old.get(r.songId + ':' + r.difficulty);
     return { ...r, scoreChanged: !o || r.score !== o.score, accuracyChanged: !o || Math.abs(r.accuracy - o.accuracy) > .00001, fullComboChanged: !o || r.isFullCombo !== o.isFullCombo };
   }).filter(r => r.scoreChanged || r.accuracyChanged || r.fullComboChanged).sort((a, b) => b.rks - a.rks) : [];
-  return { totalRks: response.rks.totalRks, items, records, updated, comparison: !!previous, gradeCounts: response.gradeCounts || {}, nickname: response.playerNickname || 'Phigros Player', avatar: validAvatarName(response.save.user?.avatar) || validAvatarName(response.save.summaryParsed?.avatar), challengeModeRank: response.save.summaryParsed?.challenge_mode_rank || 0, cachedAt: Date.now(), saveUpdatedAt: response.save.updatedAt || null, unknownSongIds: [...unknown] };
+  return { totalRks: response.rks.totalRks, items, records, updated, comparison: !!previous, gradeCounts: response.gradeCounts || {}, nickname: response.playerNickname || 'Phigros Player', avatar: validAvatarName(response.save.user?.avatar) || validAvatarName(response.save.summaryParsed?.avatar), challengeModeRank: response.save.game_progress?.challenge_mode_rank ?? response.save.summaryParsed?.challenge_mode_rank ?? 0, cachedAt: Date.now(), saveUpdatedAt: response.save.updatedAt || null, unknownSongIds: [...unknown] };
 }
 export function solveRks(constant: number | null, accuracy: number | null, rks: number | null) {
   if ([constant, accuracy, rks].filter(v => v !== null).length !== 2) throw new Error('请填写任意两项并留空一项');

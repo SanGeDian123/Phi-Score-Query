@@ -6,8 +6,11 @@ import './rks-trend.css';
 import { best, challengeLabel, difficulties, fmt, grade, gradeSummary, perfect, p30Rks, scoreText, updatedScoreLabel, type Score, type Song } from '../core';
 import { Art, Avatar, Collapse, DragScroll, Empty, ImageViewer, Loading, Modal, PageHeader, ScoreRow, Tabs, saveBlob, useBlobUrl } from '../components';
 import { usePSQ } from '../state';
+import { ChartTags, useTags } from '../chart-tags';
 import { renderSong } from '../renderers';
 import { reducedMotion, useContentMotion } from '../motion';
+
+const PLAYER_LEADERBOARD_LIMIT = 3000;
 
 function AnimatedNumber({ value, digits = 4, className = '' }: { value: number; digits?: number; className?: string }) {
   const ref = useRef<HTMLSpanElement>(null), current = useRef(value);
@@ -68,38 +71,76 @@ export function Scores({ go }: { go: (page: string) => void }) {
   </section>;
 }
 export function SongSearch({ go }: { go: (page: string) => void }) {
-  const { songs, notify } = usePSQ();
-  const [query, setQuery] = useState(''), [remote, setRemote] = useState<Song[]>([]), [searching, setSearching] = useState(false), [limit, setLimit] = useState(60);
-  const seq = useRef(0);
+  const { songs, account, timeRewind, notify } = usePSQ(), { catalog, summary, available } = useTags();
+  const key = 'psq:song-browser:' + account + ':' + timeRewind;
+  const initial = () => { try { return JSON.parse(sessionStorage.getItem(key) || 'null') || {}; } catch { return {}; } };
+  const [options, setOptions] = useState(() => ({ query: '', level: '全部', diffs: [...difficulties] as string[], tags: [] as string[], view: '谱面', limit: 160, scroll: 0, ...initial() }));
+  const current = useRef(options); current.current = options;
+  const leaving = useRef(false), restored = useRef(false);
+  const [searchReady, setSearchReady] = useState(!options.query.trim());
+  const [remoteIds, setRemoteIds] = useState<string[]>([]), [searching, setSearching] = useState(false), [tagPicker, setTagPicker] = useState(false);
+  const change = (patch: Partial<typeof options>) => { setOptions((o: typeof options) => ({ ...o, ...patch, limit: 160, scroll: 0 })); document.querySelector('.main-content')?.scrollTo(0, 0); window.scrollTo({ top: 0, behavior: 'instant' }); };
+  useLayoutEffect(() => {
+    if (restored.current || !searchReady || !songs.length) return;
+    const id = requestAnimationFrame(() => {
+      document.querySelector('.main-content')?.scrollTo(0, current.current.scroll); window.scrollTo(0, current.current.scroll); restored.current = true;
+    });
+    return () => cancelAnimationFrame(id);
+  }, [searchReady, songs.length]);
+  useLayoutEffect(() => {
+    const main = document.querySelector('.main-content');
+    const save = () => {
+      if (!restored.current || leaving.current || !['#song', '#constants'].includes(location.hash)) return;
+      current.current.scroll = main?.scrollTop || window.scrollY;
+      sessionStorage.setItem(key, JSON.stringify(current.current));
+    };
+    main?.addEventListener('scroll', save); window.addEventListener('scroll', save);
+    return () => { sessionStorage.setItem(key, JSON.stringify(current.current)); main?.removeEventListener('scroll', save); window.removeEventListener('scroll', save); };
+  }, [key]);
+  useEffect(() => { sessionStorage.setItem(key, JSON.stringify(options)); }, [options, key]);
   useEffect(() => {
-    setLimit(60); setRemote([]); setSearching(false); const id = ++seq.current;
-    if (!query.trim()) { setRemote([]); return; }
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try { const data = await api('songs/search?q=' + encodeURIComponent(query)); if (id === seq.current) setRemote(data.items || []); }
-      catch (e) { if (id === seq.current) notify((e as Error).message); }
-      finally { if (id === seq.current) setSearching(false); }
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const filtered = useMemo(() => {
-    if (!query.trim()) return [];
-    const q = query.toLowerCase(), map = new Map<string, Song>();
-    for (const song of remote) { const known = songs.find((s: Song) => s.id === song.id); if (known) map.set(song.id, known); }
-    for (const song of songs) if ([song.name, song.id, song.composer, song.chapter].some(value => value?.toLowerCase().includes(q))) map.set(song.id, song);
-    return [...map.values()];
-  }, [songs, query, remote]);
-  return <section className="page"><PageHeader title="单曲查询" /><div className="search-field"><Search size={20} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="输入曲名、别名、曲师或曲目 ID" aria-label="搜索曲目" /><span className="muted small">{searching ? '搜索中' : ''}</span></div>{!query ? <Empty title="查找一首曲目" detail="输入曲名、别名、曲师或曲目 ID" /> : filtered.length ? <><p className="muted small">找到 {filtered.length} 首曲目</p><div className="song-list">{filtered.slice(0, limit).map(song => <SongTile key={song.id} song={song} onClick={() => go('song/' + encodeURIComponent(song.id))} />)}</div>{filtered.length > limit && <button className="text-button" onClick={() => setLimit(v => v + 60)}>加载更多</button>}</> : !searching && <Empty title="没有找到相关曲目" />}</section>;
+    setRemoteIds([]); setSearching(false); const controller = new AbortController(); const q = options.query.trim(); setSearchReady(!q); if (!q) return;
+    const timer = setTimeout(async () => { setSearching(true); try { let offset = 0, ids: string[] = []; do { const data = await api('songs/search?q=' + encodeURIComponent(q) + '&limit=100&offset=' + offset, undefined, undefined, controller.signal); ids.push(...(data.items || []).map((s: Song) => s.id)); if (!data.hasMore || !data.items?.length) break; offset += data.items.length; } while (offset < songs.length); if (!controller.signal.aborted) setRemoteIds(ids); } catch (e) { if (!controller.signal.aborted && navigator.onLine) notify((e as Error).message); } finally { if (!controller.signal.aborted) { setSearching(false); setSearchReady(true); } } }, 350);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [options.query, songs.length]);
+  const activeTags = catalog?.tags.filter(t => t.active) || [];
+  const charts = useMemo(() => {
+    const q = options.query.trim().toLowerCase(), ids = new Set(remoteIds), tagMap = new Map<string, Set<string>>();
+    for (const t of summary?.items || []) { const key = t.songId + ':' + t.difficulty; if (!tagMap.has(key)) tagMap.set(key, new Set()); tagMap.get(key)!.add(t.tagId); }
+    const result: { song: Song; difficulty: string; constant: number }[] = [];
+    for (const song of songs as Song[]) {
+      if (q && !ids.has(song.id) && ![song.name, song.id, song.composer, song.chapter].some(v => v?.toLowerCase().includes(q))) continue;
+      for (const d of difficulties) { const c = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (c == null || !Number.isFinite(c) || c <= 0 || !options.diffs.includes(d) || (options.level !== '全部' && Math.floor(c) !== Number(options.level))) continue; if (!timeRewind && available && options.tags.some((tag: string) => !tagMap.get(song.id + ':' + d)?.has(tag))) continue; result.push({ song, difficulty: d, constant: c }); }
+    }
+    return result.sort((a, b) => b.constant - a.constant || a.song.name.localeCompare(b.song.name) || difficulties.indexOf(a.difficulty as any) - difficulties.indexOf(b.difficulty as any));
+  }, [songs, remoteIds, options.query, options.level, options.diffs, options.tags, summary, timeRewind, available]);
+  const levels = [...new Set((songs as Song[]).flatMap(s => Object.values(s.chartConstants).filter((v): v is number => v != null && Number.isFinite(v) && v > 0).map(Math.floor)))].sort((a, b) => b - a);
+  const groups = new Map<number, typeof charts>(); for (const chart of charts.slice(0, options.limit)) { const entries = groups.get(chart.constant) || []; entries.push(chart); groups.set(chart.constant, entries); }
+  const matchedSongs = [...new Map(charts.map(c => [c.song.id, c.song])).values()];
+  const open = (songId: string, difficulty?: string) => {
+    current.current.scroll = document.querySelector('.main-content')?.scrollTop || window.scrollY;
+    sessionStorage.setItem(key, JSON.stringify(current.current)); leaving.current = true;
+    go('song/' + encodeURIComponent(songId) + (difficulty ? '?difficulty=' + difficulty : ''));
+  };
+  return <section className="page"><PageHeader title="单曲" /><div className="unified-song-toolbar"><div className="song-view-switch">{['谱面', '曲目'].map(view => <button key={view} className={'chip ' + (options.view === view ? 'selected' : '')} aria-pressed={options.view === view} onClick={() => change({ view })}>{view}</button>)}</div>{!timeRewind && available && catalog && <button className="text-button" onClick={() => setTagPicker(true)}>标签{options.tags.length ? ' · ' + options.tags.length : ''}</button>}</div>
+    <div className="search-field"><Search size={19} /><input value={options.query} onChange={e => change({ query: e.target.value })} placeholder="曲名、别名、曲师或 ID" aria-label="搜索曲目" />{searching && <span className="muted small">搜索中</span>}</div>
+    <div className="song-filters"><DragScroll label="选择等级">{['全部', ...levels.map(String)].map(level => <button className={'chip ' + (options.level === level ? 'selected' : '')} key={level} onClick={() => change({ level })}>{level}</button>)}</DragScroll><DragScroll label="选择难度"><button className={'chip ' + (options.diffs.length === 4 ? 'selected' : '')} onClick={() => change({ diffs: [...difficulties] })}>全部</button>{difficulties.map(d => <button className={'chip ' + (options.diffs.includes(d) ? 'selected' : '')} key={d} aria-pressed={options.diffs.includes(d)} onClick={() => change({ diffs: options.diffs.includes(d) ? options.diffs.filter((v: string) => v !== d) : [...options.diffs, d] })}>{d}</button>)}</DragScroll></div>
+    {!!options.tags.length && !timeRewind && available && <div className="song-tag-filter">{options.tags.map((id: string) => <button className="chip selected" key={id} onClick={() => change({ tags: options.tags.filter((t: string) => t !== id) })}>{activeTags.find(t => t.id === id)?.name || id} ×</button>)}</div>}
+    {options.view === '谱面' ? [...groups.entries()].map(([constant, entries]) => <section className="stack" key={constant}><h3 className="constant-header">{fmt(constant, 1)}</h3><div className="constant-grid">{entries.map(c => <button className="constant-card" aria-label={c.song.name + ' ' + c.difficulty + ' ' + fmt(c.constant, 1)} key={c.song.id + c.difficulty} onClick={() => open(c.song.id, c.difficulty)}><Art songId={c.song.id} /><div><h3>{c.song.name}</h3><div className="constant-meta"><span className={'difficulty ' + c.difficulty}>{c.difficulty}</span><strong className={'difficulty-text ' + c.difficulty}>{fmt(c.constant, 1)}</strong><ChevronRight size={18} className="muted" /></div></div></button>)}</div></section>) : <div className="unified-song-grid">{matchedSongs.slice(0, options.limit).map(song => <SongTile key={song.id} song={song} onClick={() => open(song.id)} />)}</div>}
+    {!charts.length && <Empty title="没有匹配的谱面" />}{(options.view === '谱面' ? charts.length : matchedSongs.length) > options.limit && <button className="text-button" onClick={() => setOptions((o: typeof options) => ({ ...o, limit: o.limit + 160 }))}>加载更多</button>}
+    {tagPicker && catalog && <Modal title="谱面标签" onClose={() => setTagPicker(false)} wide><div className="stack">{catalog.dimensions.map(d => <section key={d.id}><h3>{d.name}</h3><div className="song-tag-filter">{activeTags.filter(t => t.weights[d.id]).map(t => <button className={'chip ' + (options.tags.includes(t.id) ? 'selected' : '')} key={t.id} title={t.description} aria-pressed={options.tags.includes(t.id)} onClick={() => change({ tags: options.tags.includes(t.id) ? options.tags.filter((v: string) => v !== t.id) : [...options.tags, t.id] })}>{t.name}</button>)}</div></section>)}</div><div className="modal-actions"><button className="text-button" onClick={() => change({ tags: [] })}>清除</button><button className="button primary" onClick={() => setTagPicker(false)}>完成</button></div></Modal>}
+  </section>;
 }
 function SongTile({ song, onClick }: { song: Song; onClick: () => void }) {
   const { snapshot } = usePSQ();
-  return <button className="song-tile" aria-label={song.name + ' · ' + song.composer} onClick={onClick}><div className="song-tile-heading"><Art songId={song.id} /><div><h3>{song.name}</h3><p className="muted">{[song.composer, song.illustrator].filter(Boolean).join(' · ')}</p></div></div><div className="song-tile-records">{difficulties.map(d => { const constant = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (constant == null) return null; const record: Score | undefined = snapshot?.records.find((r: Score) => r.songId === song.id && r.difficulty === d); return <div className="song-difficulty-row" key={d}><span className={'difficulty-text ' + d}>{d} {fmt(constant, 1)}</span><span>{record ? scoreText(record.score) : '暂无成绩'}</span><span className="muted">{record ? fmt(record.accuracy) + '%' : '—'}</span><strong className="accent">{record ? fmt(record.rks) : '—'}</strong></div>; })}</div></button>;
+  return <button className="song-tile" aria-label={song.name + ' · ' + song.composer} onClick={onClick}><div className="song-tile-heading"><Art songId={song.id} /><div><h3>{song.name}</h3><p className="muted">{[song.composer, song.illustrator].filter(Boolean).join(' · ')}</p></div></div><div className="song-tile-records">{difficulties.map(d => { const constant = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (constant == null || !Number.isFinite(constant) || constant <= 0) return null; const record: Score | undefined = snapshot?.records.find((r: Score) => r.songId === song.id && r.difficulty === d); return <div className="song-difficulty-row" key={d}><span className={'difficulty-text ' + d}>{d} {fmt(constant, 1)}</span><span>{record ? scoreText(record.score) : '暂无成绩'}</span><span className="muted">{record ? fmt(record.accuracy) + '%' : '—'}</span><strong className="accent">{record ? fmt(record.rks) : '—'}</strong></div>; })}</div></button>;
 }
-export function SongDetail({ id, go }: { id: string; go: (page: string) => void }) {
+export function SongDetail({ id, go, difficulty, returnTo = 'song' }: { id: string; go: (page: string) => void; difficulty?: string; returnTo?: string }) {
   const { songs, snapshot, preferences, notify } = usePSQ();
   const song = songs.find((s: Song) => s.id === id), records: Score[] = snapshot?.records.filter((r: Score) => r.songId === id) || [];
   const [image, setImage] = useState<Blob | null>(null), [busy, setBusy] = useState(false), [viewer, setViewer] = useState(false), [artView, setArtView] = useState(false);
   const url = useBlobUrl(image);
+  useEffect(() => { if (difficulty) { const frame = requestAnimationFrame(() => document.getElementById('chart-' + difficulty)?.scrollIntoView({ block: 'start' })); return () => cancelAnimationFrame(frame); } }, [id, difficulty]);
   useEffect(() => { setImage(null); setViewer(false); }, [id]);
   const render = async () => {
     setBusy(true);
@@ -107,24 +148,9 @@ export function SongDetail({ id, go }: { id: string; go: (page: string) => void 
     catch (e) { notify((e as Error).message); } finally { setBusy(false); }
   };
   if (!song) return <section className="page"><PageHeader title="单曲" onBack={() => go('song')} /><Empty title="曲目暂未收录" /></section>;
-  return <section className="page"><PageHeader title={song.name} subtitle={song.composer} onBack={() => go('song')} /><button className="art-banner" onClick={() => setArtView(true)}><Art songId={song.id} full /></button><section className="card metadata-card"><p><span>曲师</span><strong>{song.composer || '—'}</strong></p><p><span>曲绘</span><strong>{song.illustrator || '—'}</strong></p><p><span>章节</span><strong>{song.chapter || '—'}</strong></p></section><button className="button primary" onClick={render} disabled={busy}><ImageIcon size={19} />{busy ? '正在生成单曲成绩图…' : '生成单曲成绩图'}</button>{url && <button className="image-preview-button" onClick={() => setViewer(true)}><img alt="单曲成绩图" src={url} /></button>}<div className="chart-details">{difficulties.map(d => { const constant = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (constant == null) return null; const score = records.find(r => r.difficulty === d), detail = song.charts?.[d]; return <section className="card chart-detail" key={d}><div className="section-heading"><span className={'difficulty ' + d}>{d} {fmt(constant, 1)}</span>{score && <span className="accent">{grade(score.score, score.isFullCombo)}</span>}</div><div className="metadata-card"><p><span>谱师</span><strong>{detail?.charter || '—'}</strong></p><p><span>物量</span><strong>{detail?.notes ?? '—'}</strong></p></div>{score ? <div className="detail-score"><strong>{scoreText(score.score)}</strong><span>ACC {fmt(score.accuracy)}%</span><span className="accent">RKS {fmt(score.rks)}</span>{score.pushAcc != null && <span className="muted small">推分 ACC {fmt(score.pushAcc)}%</span>}</div> : <p className="muted small">暂无成绩</p>}</section>; })}</div>{viewer && image && <ImageViewer blob={image} title="单曲成绩图" onClose={() => setViewer(false)} />}{artView && <ImageViewer url={artwork(id, true)} title={song.name} onClose={() => setArtView(false)} />}</section>;
+  return <section className="page"><PageHeader title={song.name} subtitle={song.composer} onBack={() => go(returnTo)} /><button className="art-banner" onClick={() => setArtView(true)}><Art songId={song.id} full /></button><section className="card metadata-card"><p><span>曲师</span><strong>{song.composer || '—'}</strong></p><p><span>曲绘</span><strong>{song.illustrator || '—'}</strong></p><p><span>章节</span><strong>{song.chapter || '—'}</strong></p></section><button className="button primary" onClick={render} disabled={busy}><ImageIcon size={19} />{busy ? '正在生成单曲成绩图…' : '生成单曲成绩图'}</button>{url && <button className="image-preview-button" onClick={() => setViewer(true)}><img alt="单曲成绩图" src={url} /></button>}<h2 className="section-label">谱面信息</h2><div className="chart-details">{difficulties.map(d => { const constant = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (constant == null || !Number.isFinite(constant) || constant <= 0) return null; const score = records.find(r => r.difficulty === d), detail = song.charts?.[d]; return <section className="card chart-detail" id={"chart-" + d} key={d}><div className="section-heading"><span className={'difficulty ' + d}>{d} {fmt(constant, 1)}</span>{score && <span className="accent">{grade(score.score, score.isFullCombo)}</span>}</div><div className="metadata-card"><p><span>谱师</span><strong>{detail?.charter || '—'}</strong></p><p><span>物量</span><strong>{detail?.notes ?? '—'}</strong></p></div>{score ? <div className="detail-score"><strong>{scoreText(score.score)}</strong><span>ACC {fmt(score.accuracy)}%</span><span className="accent">RKS {fmt(score.rks)}</span>{score.pushAcc != null && <span className="muted small">推分 ACC {fmt(score.pushAcc)}%</span>}</div> : <p className="muted small">暂无成绩</p>}<ChartTags songId={id} difficulty={d} /></section>; })}</div>{viewer && image && <ImageViewer blob={image} title="单曲成绩图" onClose={() => setViewer(false)} />}{artView && <ImageViewer url={artwork(id, true)} title={song.name} onClose={() => setArtView(false)} />}</section>;
 }
-export function ConstantTable({ go }: { go: (page: string) => void }) {
-  const { songs, snapshot, timeRewind } = usePSQ();
-  const [level, setLevel] = useState('全部'), [difficulty, setDifficulty] = useState('全部'), [query, setQuery] = useState(''), [limit, setLimit] = useState(160);
-  const deferredQuery = useDeferredValue(query);
-  const contentMotion = useContentMotion<HTMLElement>(level + ':' + difficulty, '.constant-grid');
-  useEffect(() => setLimit(160), [level, difficulty, query]);
-  const charts = useMemo(() => {
-    const result: { song: Song; difficulty: string; constant: number }[] = [];
-    const search = deferredQuery.toLowerCase();
-    for (const song of songs) for (const d of difficulties) { const c = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (c != null && (level === '全部' || Math.floor(c) === Number(level)) && (difficulty === '全部' || difficulty === d) && (!search || [song.name, song.id, song.composer].some(v => v.toLowerCase().includes(search)))) result.push({ song, difficulty: d, constant: c }); }
-    return result.sort((a, b) => b.constant - a.constant || a.song.name.localeCompare(b.song.name));
-  }, [songs, level, difficulty, deferredQuery]);
-  const groups = new Map<number, typeof charts>();
-  for (const c of charts.slice(0, limit)) { const entries = groups.get(c.constant) || []; entries.push(c); groups.set(c.constant, entries); }
-  return <section ref={contentMotion} className="page"><PageHeader title="定数表" subtitle={timeRewind ? "时间回溯 · 2025.02.14" : "曲目与定数实时同步"} /><DragScroll label="选择等级">{['全部', ...Array.from({ length: 18 }, (_, i) => String(18 - i))].map(v => <button className={'chip ' + (level === v ? 'selected' : '')} key={v} onClick={() => setLevel(v)}>{v}</button>)}</DragScroll><DragScroll label="选择难度">{['全部', ...difficulties].map(v => <button className={'chip ' + (difficulty === v ? 'selected' : '')} key={v} onClick={() => setDifficulty(v)}>{v}</button>)}</DragScroll><div className="search-field"><Search size={19} /><input placeholder="搜索曲目" aria-label="搜索定数表" value={query} onChange={e => setQuery(e.target.value)} /></div>{[...groups.entries()].map(([constant, entries]) => <section className="stack" key={constant}><h3 className="constant-header">{fmt(constant, 1)}</h3><div className="constant-grid">{entries.map(c => { return <button className="constant-card" aria-label={c.song.name + ' ' + c.difficulty + ' ' + fmt(c.constant, 1)} key={c.song.id + c.difficulty} disabled={timeRewind} onClick={() => go('song/' + encodeURIComponent(c.song.id))}><Art songId={c.song.id} /><div><h3>{c.song.name}</h3><div className="constant-meta"><span className={'difficulty ' + c.difficulty}>{c.difficulty}</span><strong className={'difficulty-text ' + c.difficulty}>{fmt(c.constant, 1)}</strong><ChevronRight size={18} className="muted" /></div></div></button>; })}</div></section>)}{!charts.length && <Empty title="没有匹配的谱面" />}{charts.length > limit && <button className="text-button" onClick={() => setLimit(v => v + 160)}>加载更多</button>}</section>;
-}
+export function ConstantTable({ go }: { go: (page: string) => void }) { return <SongSearch go={go} />; }
 export function Images() {
   const { images, generating, generateImage, notify, timeRewind } = usePSQ();
   const [tab, setTab] = useState('B30'), [n, setN] = useState('30'), [viewer, setViewer] = useState(false);
@@ -150,12 +176,12 @@ export function Leaderboard({ go }: { go: (page: string) => void }) {
     try {
       const fetchTop = async () => {
         let entries: any[] = [], cursor = '', count = 0;
-        while (entries.length < 1500) {
-          const page = await api('leaderboard/rks/top?lite=true&limit=' + Math.min(1000, 1500 - entries.length) + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '&offset=' + entries.length));
+        while (entries.length < PLAYER_LEADERBOARD_LIMIT) {
+          const page = await api('leaderboard/rks/top?lite=true&limit=' + Math.min(1000, PLAYER_LEADERBOARD_LIMIT - entries.length) + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '&offset=' + entries.length));
           entries.push(...(page.items || [])); count = page.total; if (!page.items?.length || entries.length >= count) break;
           cursor = page.nextCursor || '';
         }
-        return { entries: entries.slice(0, 1500), count };
+        return { entries: entries.slice(0, PLAYER_LEADERBOARD_LIMIT), count };
       };
       const [mine, top] = await Promise.all([api('leaderboard/rks/me', { taptapVersion: 'cn' }), fetchTop()]);
       if (id === seq.current) { setMe(mine); setItems(top.entries); setTotal(Math.max(mine.total || 0, top.count || 0, top.entries.length)); }
@@ -180,7 +206,7 @@ export function Leaderboard({ go }: { go: (page: string) => void }) {
   const percentile = me?.percentile ?? (me?.rank > 0 && total ? (total - me.rank) / total * 100 : 0);
   return <section className="page leaderboard-page"><PageHeader title="排行榜" subtitle={me ? '共 ' + total.toLocaleString('zh-CN') + ' 位公开玩家' : '公开玩家 RKS 排名'} refresh={load} loading={loading} />
     {loading && !me ? <Loading /> : !me ? <Empty title="暂未读取排行榜" detail="刷新后会提交当前存档 RKS，并读取公开 Ranklist。" action={load} label="读取排行榜" /> : <>
-      <button className="current-player-rank" onClick={jumpToOwn} aria-label={ownIndex >= 0 ? '跳转到我的排名' : undefined} type="button"><Avatar avatar={snapshot?.avatar} name={snapshot?.nickname || '当前玩家'} /><div className="current-player-copy"><h2>{snapshot?.nickname || '当前玩家'}</h2>{!!snapshot?.challengeModeRank && <strong>课题模式 {challengeLabel(snapshot.challengeModeRank)}</strong>}<p>{me.rank > 1500 ? '当前排名不在前 1,500 名' : me.rank > 0 ? '超过 ' + fmt(percentile, 2) + '% 的公开玩家' : '刷新存档后生成排名'}</p></div><div className="current-player-score"><strong>{me.rank > 0 ? '#' + me.rank : '--'}</strong><span>{fmt(me.score)} RKS</span></div></button>
+      <button className="current-player-rank" onClick={jumpToOwn} aria-label={ownIndex >= 0 ? '跳转到我的排名' : undefined} type="button"><Avatar avatar={snapshot?.avatar} name={snapshot?.nickname || '当前玩家'} /><div className="current-player-copy"><h2>{snapshot?.nickname || '当前玩家'}</h2>{!!snapshot?.challengeModeRank && <strong>课题模式 {challengeLabel(snapshot.challengeModeRank)}</strong>}<p>{me.rank > PLAYER_LEADERBOARD_LIMIT ? '当前排名不在前 ' + PLAYER_LEADERBOARD_LIMIT.toLocaleString('zh-CN') + ' 名' : me.rank > 0 ? '超过 ' + fmt(percentile, 2) + '% 的公开玩家' : '刷新存档后生成排名'}</p></div><div className="current-player-score"><strong>{me.rank > 0 ? '#' + me.rank : '--'}</strong><span>{fmt(me.score)} RKS</span></div></button>
       <h2 className="leaderboard-label accent">排名</h2><div className="rank-list" role="list" ref={list}>{items.slice(0, limit).map(entry => {
         const name = entry.nickname?.trim() || entry.alias?.trim() || 'Phigros Player';
         return <div className="rank-row" role="listitem" aria-label={'#' + entry.rank + ' ' + name + ' · ' + fmt(entry.score) + ' RKS'} key={entry.rank} data-rank={entry.rank}><strong className={'rank-number' + (entry.rank <= 3 ? ' rank-top' : '')}>#{entry.rank}</strong><Avatar avatar={entry.avatar} name={name} /><div className="rank-name"><h3>{name}</h3>{!!entry.challengeModeRank && <span className="accent">课题 {challengeLabel(entry.challengeModeRank)}</span>}</div><div className="rank-score"><strong className="accent">{fmt(entry.score)}</strong><small className="muted">RKS</small></div></div>;

@@ -28,6 +28,7 @@ impl StatsStorage {
     }
 
     pub async fn init_schema(&self) -> Result<(), AppError> {
+        crate::features::chart_tags::init(&self.pool).await?;
         sqlx::raw_sql(crate::features::feedback::SCHEMA).execute(&self.pool).await.map_err(|e| AppError::Internal(format!("feedback schema: {e}")))?;
         let ddl = r"
         CREATE TABLE IF NOT EXISTS events (
@@ -208,6 +209,13 @@ impl StatsStorage {
         CREATE INDEX IF NOT EXISTS idx_rks_guess_snapshot_updated
             ON rks_guess_snapshots(updated_at DESC);
 
+        CREATE TABLE IF NOT EXISTS music_game_wins (
+            game_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('letter','guess')),
+            mode TEXT NOT NULL CHECK(mode IN ('single','public','room')), user_hash TEXT NOT NULL,
+            song_count INTEGER NOT NULL CHECK(song_count BETWEEN 1 AND 20), elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms>=0),
+            finished_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_music_game_wins ON music_game_wins(kind,user_hash,song_count);
         CREATE TABLE IF NOT EXISTS rks_guess_wins (
             game_id TEXT PRIMARY KEY,
             user_hash TEXT NOT NULL,

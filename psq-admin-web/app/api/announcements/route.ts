@@ -1,6 +1,7 @@
 import {
   apiError,
   fetchPsq,
+  fetchPsqJson,
   jsonNoStore,
   readAdminToken,
   readUpstreamJson,
@@ -14,8 +15,9 @@ export async function GET(request: Request): Promise<Response> {
     return jsonNoStore({ error: '请输入管理员令牌' }, { status: 401 });
 
   try {
-    const response = await fetchPsq('/api/v2/admin/announcements', token);
-    return jsonNoStore(await readUpstreamJson(response));
+    return jsonNoStore(
+      await fetchPsqJson('/api/v2/admin/announcements', token, request.signal),
+    );
   } catch (error) {
     return apiError(error);
   }

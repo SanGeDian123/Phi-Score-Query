@@ -14,6 +14,11 @@ import xyz.plcliangpicup.phigrosscore.ui.validAvatarName
 import kotlin.math.abs
 
 class ModelsTest {
+    @Test fun `player Data survives parsed save and is formatted without inventing zeroes`() {
+        val progress=json.decodeFromString<PlayerGameProgress>("""{"challenge_mode_rank":448,"money":[567,248,2,0,0]}""")
+        assertEquals("2 GB 248 MB 567 KB",formatPlayerData(progress.money))
+        assertNull(formatPlayerData(null));assertNull(formatPlayerData(listOf(0,0,0,0,0)))
+    }
     private val json = Json {
         explicitNulls = false
         ignoreUnknownKeys = true
@@ -243,6 +248,52 @@ class ModelsTest {
         assertEquals("Test Player", response.playerNickname)
         assertEquals("Cipher : /2&//<|0", response.save.summaryParsed?.avatar)
         assertEquals(503, response.save.summaryParsed?.challengeModeRank)
+    }
+
+    @Test
+    fun `player profile prefers challenge rank from save progress over stale summary`() {
+        val response = SaveAndRksResponse(
+            save = ParsedSave(
+                gameRecord = emptyMap(),
+                user = PlayerSaveUser(avatar = "Glaciaxion"),
+                summaryParsed = PlayerSummary(challengeModeRank = 421),
+                gameProgress = PlayerGameProgress(challengeModeRank = 551),
+            ),
+            rks = PlayerRks(totalRks = 15.0, b30Charts = emptyList()),
+            playerNickname = "Player",
+        )
+
+        assertEquals(PlayerProfile("Player", "Glaciaxion", 551), response.toPlayerProfile())
+        assertEquals("彩51", challengeModeLabel(response.toPlayerProfile().challengeModeRank))
+        assertEquals(421, response.save.summaryParsed?.challengeModeRank)
+    }
+
+    @Test
+    fun `player profile uses progress when summary is absent and accepts zero rank`() {
+        val response = SaveAndRksResponse(
+            save = ParsedSave(gameRecord = emptyMap(), gameProgress = PlayerGameProgress(349)),
+            rks = PlayerRks(totalRks = 15.0, b30Charts = emptyList()),
+        )
+
+        assertEquals(349, response.toPlayerProfile().challengeModeRank)
+        assertEquals(0, response.copy(save = response.save.copy(
+            summaryParsed = PlayerSummary(challengeModeRank = 551),
+            gameProgress = PlayerGameProgress(0),
+        )).toPlayerProfile().challengeModeRank)
+    }
+
+    @Test
+    fun `player profile falls back to summary only when progress rank is missing`() {
+        val response = SaveAndRksResponse(
+            save = ParsedSave(gameRecord = emptyMap(), summaryParsed = PlayerSummary(challengeModeRank = 421)),
+            rks = PlayerRks(totalRks = 15.0, b30Charts = emptyList()),
+        )
+
+        assertEquals(421, response.toPlayerProfile().challengeModeRank)
+        assertEquals(421, response.copy(save = response.save.copy(
+            gameProgress = PlayerGameProgress(),
+        )).toPlayerProfile().challengeModeRank)
+        assertEquals(0, response.copy(save = ParsedSave(gameRecord = emptyMap())).toPlayerProfile().challengeModeRank)
     }
 
     @Test

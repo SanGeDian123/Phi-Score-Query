@@ -13,25 +13,19 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import xyz.plcliangpicup.phigrosscore.BuildConfig
 import xyz.plcliangpicup.phigrosscore.R
 import java.io.File
-import java.io.FileOutputStream
 import java.util.Locale
 
 /** Local renderer for the single-song score image shown in the design. */
 class SongScoreImageRenderer(context: Context) {
     private val appContext = context.applicationContext
-    private val imageLoader = appContext.imageLoader
+    private val artworkFiles = AnalysisArtworkLoader(appContext)
     private val appTypeface = ResourcesCompat.getFont(appContext, R.font.source_han_sans_saira_hybrid)
         ?: Typeface.DEFAULT
     private val chapterAssetNames = lazy {
@@ -50,19 +44,14 @@ class SongScoreImageRenderer(context: Context) {
         )
     }
 
-    fun cachedFile(songId: String, style: SongScoreImageStyle, timeRewind: Boolean = false): File = File(
+    fun cachedFile(songId: String, style: SongScoreImageStyle, timeRewind: Boolean = false, legacyRevision: String? = null): File = File(
         File(appContext.filesDir, if (timeRewind) "$SONG_IMAGE_DIR/time-rewind" else SONG_IMAGE_DIR),
-        "song-$CACHE_RENDER_VERSION-${style.preferenceValue}-${stableKey(songId)}.png",
+        "song-$CACHE_RENDER_VERSION-${style.preferenceValue}-${stableKey(songId)}${if (timeRewind) legacyRevision?.let { "-${it.take(16)}" }.orEmpty() else ""}.png",
     )
 
-    suspend fun render(song: SongScoreResult, style: SongScoreImageStyle, timeRewind: Boolean = false): File = withContext(Dispatchers.IO) {
-        val artwork = loadBitmap(
-            urls = listOf(illustrationUrl(song.songId), fallbackIllustrationUrl(song.songId)),
-            memoryCacheKey = "song-score-art-${song.songId}",
-            diskCacheKey = "illustration-full-${song.songId}",
-            width = if (style == SongScoreImageStyle.DEFAULT) MODERN_IMAGE_WIDTH else 1_280,
-            height = if (style == SongScoreImageStyle.DEFAULT) MODERN_IMAGE_HEIGHT else 720,
-        )
+    suspend fun render(song: SongScoreResult, style: SongScoreImageStyle, timeRewind: Boolean = false, legacyRevision: String? = null): File = withContext(Dispatchers.IO) {
+        val files=artworkFiles.requireAll(listOf(song.songId),offline=false)
+        val artwork=checkNotNull(decodeArtwork(files.getValue(song.songId), if(style==SongScoreImageStyle.DEFAULT)2560 else 1280)) { "曲绘读取失败，请重试" }
         val chapterArtwork = if (style == SongScoreImageStyle.LEGACY) loadChapterArtwork(song.chapter) else null
 
         val image = if (style == SongScoreImageStyle.DEFAULT) {
@@ -87,51 +76,15 @@ class SongScoreImageRenderer(context: Context) {
         }
         chapterArtwork?.recycle()
 
-        val target = cachedFile(song.songId, style, timeRewind)
+        val target = cachedFile(song.songId, style, timeRewind, legacyRevision)
         target.parentFile?.mkdirs()
-        val temporary = File(target.parentFile, "${target.name}.tmp")
-        FileOutputStream(temporary).use { output ->
-            check(image.compress(Bitmap.CompressFormat.PNG, 100, output)) { "无法写入单曲成绩图" }
-        }
-        if (!temporary.renameTo(target)) {
-            temporary.copyTo(target, overwrite = true)
-            temporary.delete()
-        }
-        image.recycle()
+        try {writeReportPng(image,target)} finally {image.recycle();artwork.recycle()}
         target
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
         val directory = File(appContext.filesDir, SONG_IMAGE_DIR)
         if (directory.exists()) directory.deleteRecursively()
-    }
-
-    private suspend fun loadBitmap(
-        urls: List<String>,
-        memoryCacheKey: String,
-        diskCacheKey: String = memoryCacheKey,
-        width: Int,
-        height: Int,
-    ): Bitmap? {
-        urls.forEach { url ->
-            repeat(ARTWORK_NETWORK_ATTEMPTS) { attempt ->
-                val result = runCatching {
-                    imageLoader.execute(
-                        ImageRequest.Builder(appContext)
-                            .data(url)
-                            .size(width, height)
-                            .allowHardware(false)
-                            .memoryCacheKey(memoryCacheKey)
-                            .diskCacheKey(diskCacheKey)
-                            .build(),
-                    )
-                }.getOrNull()
-                val drawable = (result as? SuccessResult)?.drawable as? BitmapDrawable
-                if (drawable != null) return drawable.bitmap
-                if (attempt < ARTWORK_NETWORK_ATTEMPTS - 1) delay(if (attempt == 0) 500L else 1_500L)
-            }
-        }
-        return null
     }
 
     private fun drawModernDesign(canvas: Canvas, song: SongScoreResult, artwork: Bitmap?, timeRewind: Boolean) {
@@ -149,7 +102,7 @@ class SongScoreImageRenderer(context: Context) {
         drawModernSongInfo(canvas, song)
         drawModernScoreCards(canvas, song)
         canvas.drawText(
-            "Phi Score Query · ${BuildConfig.VERSION_NAME}" + if (timeRewind) " · 时间回溯模式，仅供娱乐" else "",
+            "Phi Score Query · ${BuildConfig.VERSION_NAME}" + (if (timeRewind) " · 时间回溯模式，仅供娱乐" else "") + " · https://phiscorequery.top/",
             2_490f,
             1_425f,
             textPaint(Color.argb(185, 255, 255, 255), 19f).apply { textAlign = Paint.Align.RIGHT },
@@ -564,7 +517,7 @@ class SongScoreImageRenderer(context: Context) {
 
     private fun drawWatermark(canvas: Canvas, timeRewind: Boolean) {
         canvas.drawText(
-            "Phi Score Query · ${BuildConfig.VERSION_NAME}" + if (timeRewind) " · 时间回溯模式，仅供娱乐" else "",
+            "Phi Score Query · ${BuildConfig.VERSION_NAME}" + (if (timeRewind) " · 时间回溯模式，仅供娱乐" else "") + " · https://phiscorequery.top/",
             1_970f,
             943f,
             textPaint(Color.argb(175, 28, 41, 50), 15f).apply { textAlign = Paint.Align.RIGHT },
@@ -730,8 +683,7 @@ class SongScoreImageRenderer(context: Context) {
         "https://raw.githubusercontent.com/Catrong/phi-plugin-ill/main/ill/${android.net.Uri.encode(songId)}.png"
 
     private companion object {
-        const val CACHE_RENDER_VERSION = "v3"
-        const val ARTWORK_NETWORK_ATTEMPTS = 3
+        const val CACHE_RENDER_VERSION = "v5"
         const val MODERN_IMAGE_WIDTH = 2_560
         const val MODERN_IMAGE_HEIGHT = 1_440
         const val MODERN_OVERLAY_ALPHA = 154

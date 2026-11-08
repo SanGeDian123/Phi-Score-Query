@@ -20,10 +20,11 @@ pub(super) async fn fetch_image_save_meta(
 pub(super) async fn decrypt_image_save_from_meta(
     meta: save_contract::SaveMeta,
     chart_constants: std::sync::Arc<ChartConstantsMap>,
+    owner: Option<&str>,
+    version: Option<&str>,
 ) -> Result<save_contract::ParsedSave, AppError> {
-    save_contract::get_decrypted_save_from_meta(meta, chart_constants)
-        .await
-        .map_err(|e| AppError::Internal(format!("获取存档失败: {e}")))
+    crate::features::save::handler::parsed_image_save_from_meta(meta, chart_constants, owner, version)
+        .await.map(|parsed| parsed.as_ref().clone())
 }
 
 pub(super) fn save_updated_cache_version(updated_at: Option<&str>) -> String {

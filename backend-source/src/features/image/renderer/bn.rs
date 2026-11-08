@@ -65,7 +65,7 @@ where
     let width = layout.width;
     let header_height = layout.header_height;
     let footer_height = layout.footer_height;
-    let total_height = layout.total_height;
+    let total_height = layout.total_height + if stats.image_title == "B19" { 18 } else { 0 };
 
     let palette = BnThemePalette::from_theme(theme);
     // 预分配 SVG 字符串容量，减少多次分配与拷贝

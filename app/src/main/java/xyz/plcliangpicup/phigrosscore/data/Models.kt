@@ -121,6 +121,7 @@ data class SaveAndRksResponse(
 data class SongSearchPage(
     val items: List<RemoteSongInfo> = emptyList(),
     val total: Int = 0,
+    val hasMore: Boolean = false,
 )
 
 @Serializable
@@ -178,6 +179,13 @@ data class ParsedSave(
     val user: PlayerSaveUser? = null,
     val summaryParsed: PlayerSummary? = null,
     @SerialName("updatedAt") val updatedAt: String? = null,
+    @SerialName("game_progress") val gameProgress: PlayerGameProgress? = null,
+)
+
+@Serializable
+data class PlayerGameProgress(
+    @SerialName("challenge_mode_rank") val challengeModeRank: Int? = null,
+    val money: List<Int>? = null,
 )
 
 @Serializable
@@ -237,7 +245,12 @@ data class B30Snapshot(
     val hasUpdateComparison: Boolean = false,
     val unknownSongIds: List<String> = emptyList(),
     val playerProfile: PlayerProfile? = null,
+    val playerData: String? = null,
 )
+
+internal fun formatPlayerData(money: List<Int>?): String? = money?.take(4)
+    ?.mapIndexedNotNull { index, amount -> if (amount > 0) "$amount ${listOf("KB", "MB", "GB", "TB")[index]}" else null }
+    ?.reversed()?.takeIf { it.isNotEmpty() }?.joinToString(" ")
 
 @Serializable
 data class PlayerProfile(
@@ -337,6 +350,8 @@ data class RksGuessStatus(
     val myRks: Double? = null,
     val opponentRks: Double? = null,
     val targetRks: Double? = null,
+    val myAvatar: String? = null,
+    val opponentAvatar: String? = null,
 )
 
 data class SongInfo(
@@ -371,7 +386,7 @@ data class SongScoreResult(
     val records: List<SongDifficultyScore>,
 )
 
-internal const val PLAYER_LEADERBOARD_LIMIT = 1_500
+internal const val PLAYER_LEADERBOARD_LIMIT = 3_000
 
 @Serializable
 data class LeaderboardResponse(

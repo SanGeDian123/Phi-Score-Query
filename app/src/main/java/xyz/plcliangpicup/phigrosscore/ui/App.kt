@@ -172,6 +172,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -183,6 +184,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -306,7 +308,6 @@ private val navItems = listOf(
     NavItem(AppPage.HOME, "概览", Icons.Default.Home),
     NavItem(AppPage.B30, "B30", Icons.Default.BarChart),
     NavItem(AppPage.SONG, "单曲", Icons.Default.Search),
-    NavItem(AppPage.CONSTANT_TABLE, "定数表", Icons.Default.FormatListNumbered),
     NavItem(AppPage.LEADERBOARD, "排行榜", Icons.Default.Leaderboard),
     NavItem(AppPage.IMAGE, "图片", Icons.Default.Image),
     NavItem(AppPage.MORE, "更多", Icons.Default.MoreHoriz),
@@ -324,6 +325,16 @@ private const val BACKEND_REPOSITORY_URL = "https://github.com/Sczr0/Next-Phi-Ba
 private const val EXPERIENCE_SURVEY_URL = "https://wj.qq.com/s2/27522729/6kti/"
 
 private val changelogEntries = listOf(
+    ChangelogEntry(
+        "Pre-0.9.8.1", "",
+        listOf(
+            "新增谱面标签与综合能力分析功能，用户可在单曲详情界面添加谱面标签。该标签将反馈在综合能力五维图中，可在更多页面的综合分析处查看；",
+            "整合了定数表与单曲功能，现在二者共用同一页面；",
+            "小游戏新增“猜曲绘”与“开字母”；",
+            "排行榜展示上限拓充至前3,000名。",
+            "优化了使用体验。",
+        ),
+    ),
     ChangelogEntry(
         "Pre-0.9.8.0",
         "",
@@ -720,6 +731,12 @@ private val changelogEntries = listOf(
 
 @Composable
 fun PhigrosScoreApp(viewModel: AppViewModel) {
+    val state by viewModel.state.collectAsState()
+    ChartTagScope(viewModel.repository, state) { PhigrosScoreAppContent(viewModel) }
+}
+
+@Composable
+private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
     val state by viewModel.state.collectAsState()
     val moderationStatus = state.moderationStatus
     val snackbar = remember { SnackbarHostState() }
@@ -1746,9 +1763,16 @@ internal fun MainShell(
                 if (feedbackUnreadCount > 0) add(AppPage.SETTINGS)
             }
         }
+        val gameNavigation = remember { GameNavigationState() }
+        val musicUi = LocalMusicGames.current?.state?.collectAsState()?.value
+        val gameNavigationHidden = state.page == AppPage.MORE && when (gameNavigation.screen) {
+            "rks" -> isGameSessionActive(state.rksGuessGame?.status)
+            "music" -> isGameSessionActive(musicUi?.game?.phase)
+            else -> false
+        }
         val keyboardVisible = WindowInsets.isImeVisible
         val navigationBottomPadding by animateDpAsState(
-            targetValue = if (keyboardVisible) 0.dp else if (state.useSwipeNavigation) 48.dp else 76.dp,
+            targetValue = if (keyboardVisible || gameNavigationHidden) 0.dp else if (state.useSwipeNavigation) 48.dp else 76.dp,
             animationSpec = appTween(180), label = "navigation-bottom-padding",
         )
         val openNavigation: () -> Unit = {
@@ -1846,6 +1870,7 @@ internal fun MainShell(
                 Box(
                     Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).background(AppBackground),
                 ) {
+                    CompositionLocalProvider(LocalGameNavigation provides gameNavigation) {
                         PageContent(
                         state = state,
                         snackbar = snackbar,
@@ -1904,8 +1929,9 @@ internal fun MainShell(
                         onDismissNavigationGuide = onDismissNavigationGuide,
                         modifier = Modifier.fillMaxSize().padding(bottom = navigationBottomPadding),
                     )
+                    }
                     AnimatedContent(
-                        targetState = if (keyboardVisible) null else state.useSwipeNavigation,
+                        targetState = if (keyboardVisible || gameNavigationHidden) null else state.useSwipeNavigation,
                         modifier = Modifier.align(Alignment.BottomCenter),
                         contentAlignment = Alignment.BottomCenter,
                         transitionSpec = {
@@ -2009,6 +2035,7 @@ private fun PageContent(
     onRksTrendRangeChange: (RksTrendRange) -> Unit = {},
     onDismissNavigationGuide: () -> Unit = {},
 ) {
+    val pageStates = rememberSaveableStateHolder()
     Box(modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = state.page,
@@ -2021,6 +2048,7 @@ private fun PageContent(
             },
             label = "page-transition",
         ) { page ->
+            pageStates.SaveableStateProvider("${state.timeRewindMode}:${page.name}") {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = AppContentMaxWidth).fillMaxSize()) {
                     when (page) {
@@ -2030,13 +2058,13 @@ private fun PageContent(
                 AppPage.RKS_TREND -> RksTrendPage(state, onBack = { onPage(AppPage.HOME) },
                     onRefresh = onRefreshRksHistory, onRangeChange = onRksTrendRangeChange)
                 AppPage.B30 -> B30Page(state, onRefresh, onOpenImagePage = { onPage(AppPage.IMAGE) })
-                AppPage.SONG -> SingleSongPage(
+                AppPage.SONG -> UnifiedSongPage(
                     state = state,
-                    onSearch = onSearchSong,
+                    onOpenSong = onOpenConstantSong,
                     onEnsureSongImage = onEnsureSongImage,
                     onGenerateSongImage = onGenerateSongImage,
                 )
-                AppPage.CONSTANT_TABLE -> ConstantTablePage(
+                AppPage.CONSTANT_TABLE -> UnifiedSongPage(
                     state = state,
                     onOpenSong = onOpenConstantSong,
                     onEnsureSongImage = onEnsureSongImage,
@@ -2099,6 +2127,7 @@ private fun PageContent(
                     }
                 }
             }
+        }
         }
         if (state.isLoading) {
             LinearProgressIndicator(
@@ -2354,7 +2383,7 @@ private fun CurrentPlayerRankCard(
                 }
                 Text(
                     when {
-                        me.rank > PLAYER_LEADERBOARD_LIMIT -> "当前排名不在前 1,500 名"
+                        me.rank > PLAYER_LEADERBOARD_LIMIT -> "当前排名不在前 3,000 名"
                         me.rank > 0 -> "超过 ${"%.2f".format(me.percentile)}% 的公开玩家"
                         else -> "刷新存档后生成排名"
                     },
@@ -2467,7 +2496,7 @@ internal fun challengeModeLabel(rank: Int?): String? {
 }
 
 @Composable
-private fun PageHeader(
+internal fun PageHeader(
     title: String,
     subtitle: String? = null,
     subtitleContent: (@Composable () -> Unit)? = null,
@@ -3562,7 +3591,7 @@ private fun ConstantValueHeader(constant: Double) {
 }
 
 @Composable
-private fun ConstantChartCard(
+internal fun ConstantChartCard(
     entry: ConstantTableEntry,
     onClick: () -> Unit,
 ) {
@@ -3637,13 +3666,14 @@ private fun ConstantChartCard(
 }
 
 @Composable
-private fun SingleSongPage(
+internal fun SingleSongPage(
     state: AppUiState,
     onSearch: (String) -> Unit,
     onEnsureSongImage: (SongScoreResult) -> Unit,
     onGenerateSongImage: (SongScoreResult) -> Unit,
 ) {
-    var query by remember(state.songQuery) { mutableStateOf(state.songQuery) }
+    val resultListState = rememberLazyListState()
+    var query by rememberSaveable(state.songQuery) { mutableStateOf(state.songQuery) }
     var selectedSong by remember { mutableStateOf<SongScoreResult?>(null) }
     selectedSong?.let { song ->
         BackHandler { selectedSong = null }
@@ -3704,6 +3734,7 @@ private fun SingleSongPage(
                     "重新查询",
                 )
                 else -> LazyColumn(
+                    state = resultListState,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -3734,7 +3765,7 @@ private fun SongSearchIntro() {
 }
 
 @Composable
-private fun SongScoreCard(song: SongScoreResult, onClick: () -> Unit) {
+internal fun SongScoreCard(song: SongScoreResult, onClick: () -> Unit) {
     var useFallbackArtwork by remember(song.songId) { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = AppSurface),
@@ -3787,7 +3818,7 @@ private fun SongScoreCard(song: SongScoreResult, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SongDetailPage(
+internal fun SongDetailPage(
     song: SongScoreResult,
     onBack: () -> Unit,
     songImageFile: File?,
@@ -3795,9 +3826,12 @@ private fun SongDetailPage(
     songImageGenerationElapsedSeconds: Int,
     onEnsureSongImage: () -> Unit,
     onGenerateSongImage: () -> Unit,
-    backDescription: String = "返回单曲成绩",
+    backDescription: String = "返回单曲",
 ) {
+    val tagStore = LocalChartTags.current
+    LaunchedEffect(song.songId, tagStore?.summary?.dataVersion) { if (tagStore != null && !tagStore.repository.timeRewindMode) { while (tagStore.busy) kotlinx.coroutines.delay(50); tagStore.loadChart(song.songId) } }
     var useFallbackArtwork by remember(song.songId) { mutableStateOf(false) }
+    var detailArtworkReady by remember(song.songId) { mutableStateOf(false) }
     var showArtwork by rememberSaveable(song.songId) { mutableStateOf(false) }
     val practiceContext = LocalContext.current
     val practiceEntries by PracticeCharts.entries.collectAsState()
@@ -3810,7 +3844,7 @@ private fun SongDetailPage(
             }
         }
     }
-    LaunchedEffect(song.songId) { onEnsureSongImage() }
+    LaunchedEffect(song.songId, detailArtworkReady) { if(detailArtworkReady) { androidx.compose.runtime.withFrameNanos {} ; onEnsureSongImage() } }
     Box(Modifier.fillMaxSize()) {
         AsyncImage(
             model = if (useFallbackArtwork) {
@@ -3820,6 +3854,7 @@ private fun SongDetailPage(
             },
             contentDescription = "${song.songName} 完整曲绘",
             contentScale = ContentScale.Crop,
+            onSuccess = { detailArtworkReady = true },
             onError = {
                 if (!useFallbackArtwork) useFallbackArtwork = true
             },
@@ -3876,7 +3911,7 @@ private fun SongDetailPage(
                     val record = song.records.firstOrNull {
                         it.difficulty.equals(chart.difficulty, ignoreCase = true)
                     }
-                    SongChartDetailCard(chart, record)
+                    SongChartDetailCard(chart, record, song.songId)
                 }
                 if (song.charts.isEmpty()) {
                     Text("暂无可用谱面资料。", color = AppTextMuted)
@@ -3981,7 +4016,7 @@ private fun SongScoreImageCard(
             }
             else -> EmptyState(
                 "尚未生成单曲成绩图",
-                "首次进入曲目详情时会自动生成，也可以手动生成。",
+                "",
                 onGenerate,
                 "生成单曲成绩图",
             )
@@ -4049,6 +4084,7 @@ private fun SongMetadataLine(label: String, value: String) {
 private fun SongChartDetailCard(
     chart: xyz.plcliangpicup.phigrosscore.data.SongChartInfo,
     record: SongDifficultyScore?,
+    songId: String,
 ) {
     val color = difficultyColor(chart.difficulty)
     Card(
@@ -4092,6 +4128,7 @@ private fun SongChartDetailCard(
                     Text(label, color = color, fontSize = 11.sp)
                 }
             }
+            ChartTagChips(songId, chart.difficulty)
         }
     }
 }
@@ -5642,6 +5679,8 @@ internal fun lowArtworkRequest(context: Context, songId: String, url: String): I
 private fun fullArtworkRequest(context: Context, songId: String, url: String): ImageRequest =
     ImageRequest.Builder(context)
         .data("$url?preview=1")
+        .size(1280, 720)
+        .precision(coil.size.Precision.INEXACT)
         .memoryCacheKey("illustration-preview-v2-$songId")
         .diskCacheKey("illustration-preview-v2-$songId")
         .placeholderMemoryCacheKey("illustration-low-v2-$songId")

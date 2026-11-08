@@ -87,6 +87,7 @@ import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
@@ -105,6 +106,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -115,6 +118,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -186,7 +190,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-private enum class MoreFeature { CHECKIN, RKS, ACHIEVEMENT, CUSTOM, SUGGESTION, RKS_GUESS }
+private enum class MoreFeature { ANALYSIS, CHECKIN, RKS, ACHIEVEMENT, CUSTOM, SUGGESTION, RKS_GUESS, LETTER, GUESS_ART }
 private enum class CalculatorMode(val label: String, val preferenceValue: String) {
     THREE_VALUE("知二推一", "three_value"),
     GROWTH("提升估算", "growth"),
@@ -247,7 +251,11 @@ internal fun MoreFeaturesPage(
     onLeaveRksGuessGame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selected by remember { mutableStateOf<MoreFeature?>(null) }
+    var selected by rememberSaveable { mutableStateOf<MoreFeature?>(null) }
+    val featureStates = rememberSaveableStateHolder()
+    val gameNavigation = LocalGameNavigation.current
+    SideEffect { gameNavigation?.screen = when (selected) { MoreFeature.RKS_GUESS -> "rks"; MoreFeature.LETTER, MoreFeature.GUESS_ART -> "music"; else -> null } }
+    DisposableEffect(gameNavigation) { onDispose { gameNavigation?.screen = null } }
     val context = LocalContext.current
     val hasSuggestionUnread by SuggestionNotificationManager.observeInAppUnread(context).collectAsState()
     LaunchedEffect(selected) {
@@ -264,7 +272,6 @@ internal fun MoreFeaturesPage(
         onCheckin(java.time.YearMonth.now(java.time.ZoneId.of("Asia/Shanghai")).toString(), false)
     }
     var achievementSelectedEntry by remember { mutableStateOf<ConstantTableEntry?>(null) }
-    var unavailableMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.suggestionOpenRequestId) {
         if (state.suggestionOpenRequestId != 0L) selected = MoreFeature.SUGGESTION
     }
@@ -299,6 +306,7 @@ internal fun MoreFeaturesPage(
         label = "more-feature-transition",
         modifier = modifier.fillMaxSize(),
     ) { feature ->
+        featureStates.SaveableStateProvider(feature?.name ?: "dashboard") {
         when (feature) {
             null -> MoreDashboard(
                 state = state,
@@ -307,8 +315,8 @@ internal fun MoreFeaturesPage(
                     achievementSelectedEntry = null
                     selected = it
                 },
-                onUnavailable = { unavailableMessage = it },
             )
+            MoreFeature.ANALYSIS -> FeatureScaffold("综合分析", onBack = { selected = null }) { ComprehensiveAnalysisScreen(state) }
             MoreFeature.CHECKIN -> FeatureScaffold("每日签到", onBack = { selected = null }) {
                 CheckinScreen(state, onCheckin, onCheckinRanks)
             }
@@ -382,6 +390,11 @@ internal fun MoreFeaturesPage(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            MoreFeature.LETTER, MoreFeature.GUESS_ART -> MusicGamePage(
+                requestedKind = if (feature == MoreFeature.LETTER) "letter" else "guess",
+                canPlay = state.isLoggedIn, onBack = { selected = null },
+                selfProfile = if (state.isLoggedIn) state.snapshot?.playerProfile ?: state.leaderboard?.playerProfile else null,
+            )
             MoreFeature.RKS_GUESS -> FeatureScaffold(
                 when (state.rksGuessGame?.mode) {
                     "single" -> "RKS猜猜乐-[单人模式]"
@@ -405,15 +418,6 @@ internal fun MoreFeaturesPage(
             }
         }
     }
-    unavailableMessage?.let { message ->
-        AlertDialog(
-            onDismissRequest = { unavailableMessage = null },
-            title = { Text("暂未开放") },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = { unavailableMessage = null }) { Text("知道了") }
-            },
-        )
     }
 }
 
@@ -422,7 +426,6 @@ private fun MoreDashboard(
     state: AppUiState,
     hasSuggestionUnread: Boolean,
     onSelect: (MoreFeature) -> Unit,
-    onUnavailable: (String) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -438,6 +441,8 @@ private fun MoreDashboard(
         }
         item {
             FeatureGroup("成绩工具") {
+                MoreFeatureTile("综合分析", "查看能力五维图", { Icon(Icons.Default.Insights, null) }, { onSelect(MoreFeature.ANALYSIS) })
+                FeatureRowDivider()
                 MoreFeatureTile("RKS 计算器", "推算 · 提升估算 · 分数 / ACC",
                     { Icon(Icons.Default.Calculate, null) }, { onSelect(MoreFeature.RKS) })
                 FeatureRowDivider()
@@ -460,11 +465,11 @@ private fun MoreDashboard(
                 MoreFeatureTile("RKS 猜猜乐", "单人 · 公开匹配",
                     { RksGuessIcon() }, { onSelect(MoreFeature.RKS_GUESS) })
                 FeatureRowDivider()
-                MoreFeatureTile("猜曲绘", "暂未开放",
-                    { Icon(Icons.Default.Image, null) }, { onUnavailable("猜曲绘 暂未开放") })
+                MoreFeatureTile("猜曲绘", "单人 · 公开匹配",
+                    { Icon(Icons.Default.Image, null) }, { onSelect(MoreFeature.GUESS_ART) })
                 FeatureRowDivider()
-                MoreFeatureTile("开字母", "暂未开放",
-                    { Icon(Icons.Default.Casino, null) }, { onUnavailable("开字母 暂未开放") })
+                MoreFeatureTile("开字母", "单人 · 公开匹配",
+                    { Icon(Icons.Default.TextFields, null) }, { onSelect(MoreFeature.LETTER) })
             }
         }
     }
@@ -509,11 +514,15 @@ private fun MoreFeatureTile(
     hasUnread: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val glow = remember { Animatable(0f) }
+    var appeared by rememberSaveable { mutableStateOf(false) }
+    val glow = remember { Animatable(if (appeared) 1f else 0f) }
     val interactionSource = remember { MutableInteractionSource() }
     LaunchedEffect(Unit) {
-        delay(180)
-        glow.animateTo(1f, appTween(520))
+        if (!appeared) {
+            delay(180)
+            glow.animateTo(1f, appTween(520))
+            appeared = true
+        }
     }
     Card(
         shape = MaterialTheme.shapes.medium,
@@ -546,7 +555,7 @@ private fun MoreFeatureTile(
             }
             Column(Modifier.weight(1f).padding(start = 11.dp)) {
                 Text(title, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                Text(caption, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 17.sp)
+                if (caption.isNotBlank()) Text(caption, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 17.sp)
             }
             if (hasUnread) {
                 InAppUnreadDot(Modifier.padding(end = 8.dp))
@@ -584,6 +593,7 @@ private fun RksCalculatorScreen(
     onDraftChange: (RksCalculatorDraft) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val modeStates = rememberSaveableStateHolder()
     val mode = CalculatorMode.fromPreference(draft.mode)
     Column(modifier) {
         Column(
@@ -625,8 +635,9 @@ private fun RksCalculatorScreen(
             },
             label = "calculator-mode",
             modifier = Modifier.weight(1f),
-        ) {
-            when (it) {
+        ) { destination ->
+            modeStates.SaveableStateProvider(destination.name) {
+            when (destination) {
                 CalculatorMode.THREE_VALUE -> ThreeValueCalculator(draft, onDraftChange)
                 CalculatorMode.GROWTH -> GrowthCalculator(
                     draft = draft,
@@ -636,6 +647,7 @@ private fun RksCalculatorScreen(
                     onDraftChange = onDraftChange,
                 )
                 CalculatorMode.SCORE_ACC -> ScoreAccCalculator(draft, onDraftChange)
+            }
             }
         }
     }
@@ -1539,7 +1551,8 @@ private fun SuggestionHubScreen(
     onDismissSuggestionSwipeGuide: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var tab by remember { mutableStateOf(SuggestionTab.ASK) }
+    val tabStates = rememberSaveableStateHolder()
+    var tab by rememberSaveable { mutableStateOf(SuggestionTab.ASK) }
     LaunchedEffect(state.suggestionOpenRequestId) {
         if (state.suggestionOpenRequestId != 0L) tab = SuggestionTab.GIVE
     }
@@ -1576,8 +1589,9 @@ private fun SuggestionHubScreen(
             },
             label = "suggestion-tab",
             modifier = Modifier.weight(1f),
-        ) {
-            when (it) {
+        ) { destination ->
+            tabStates.SaveableStateProvider(destination.name) {
+            when (destination) {
                 SuggestionTab.ASK -> AskSuggestionPane(
                     submitting = state.isSuggestionSubmitting,
                     loading = state.isSuggestionLoading,
@@ -1609,6 +1623,7 @@ private fun SuggestionHubScreen(
                     onDeletePost = onDeleteSuggestionPost,
                     onDeleteComment = onDeleteSuggestionComment,
                 )
+            }
             }
         }
     }
@@ -1738,7 +1753,7 @@ private fun ChartAchievementScreen(
     selectedEntry: ConstantTableEntry?,
     onSelectedEntryChange: (ConstantTableEntry?) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val selectionListState = rememberLazyListState()
     val detailListState = rememberLazyListState()
     val entries = remember(state.constantTableEntries, state.achievementSongResults, query) {
@@ -2648,8 +2663,9 @@ private fun FullscreenSuggestionImage(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RksGuessGameScreen(
+internal fun RksGuessGameScreen(
     state: AppUiState,
     onStart: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -2659,14 +2675,16 @@ private fun RksGuessGameScreen(
     modifier: Modifier = Modifier,
 ) {
     val game = state.rksGuessGame
-    var selectedMode by remember { mutableStateOf("single") }
+    val matchIntroduction = rememberMatchIntroduction(game?.gameId, game?.mode, game?.status, if (game?.opponentReady == true) 2 else 1)
+    var selectedMode by rememberSaveable { mutableStateOf("single") }
     var answerText by rememberSaveable(game?.gameId, game?.round) { mutableStateOf("") }
     var nowEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    val entryScrollState = rememberScrollState()
     val contentScrollState = rememberScrollState()
     LaunchedEffect(game?.gameId) { if (game == null) onRefresh() }
 
     LaunchedEffect(game?.gameId, game?.status, game?.deadlineAtEpochMs) {
-        while (game?.status == "playing" || game?.status == "round_result" && game?.mode == "public") {
+        while (game?.status == "waiting" || game?.status == "playing" || game?.status == "round_result" && game?.mode == "public") {
             nowEpochMs = System.currentTimeMillis()
             delay(250)
         }
@@ -2685,7 +2703,7 @@ private fun RksGuessGameScreen(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(contentScrollState)
+                    .verticalScroll(entryScrollState)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2759,10 +2777,15 @@ private fun RksGuessGameScreen(
             }
         } else {
             val remainingMs = (game.deadlineAtEpochMs ?: nowEpochMs) - nowEpochMs
-            val remainingSeconds = ((remainingMs + 999L) / 1_000L).coerceIn(0L, 60L)
+            val remainingSeconds = ((remainingMs + 999L) / 1_000L).coerceAtLeast(0L)
+            if (game.status == "waiting" || matchIntroduction) {
+                GameMatchWaiting(remainingSeconds, Modifier.weight(1f), selfAvatar = game.myAvatar, opponentAvatar = game.opponentAvatar,
+                    selfName = game.myNickname, opponentName = "对手", matched = matchIntroduction)
+                OutlinedButton(onClick = onLeave, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) { Text(if (matchIntroduction) "退出对局" else "取消匹配") }
+            } else {
             Column(Modifier.fillMaxSize()) {
                 AnimatedVisibility(
-                    visible = true,
+                    visible = game.status != "waiting" && !matchIntroduction && !WindowInsets.isImeVisible,
                     enter = fadeIn(appTween(220)) +
                         slideInVertically(appTween(360)) { -it / 2 } +
                         scaleIn(appTween(360), initialScale = .9f),
@@ -2774,7 +2797,7 @@ private fun RksGuessGameScreen(
                         .background(AppBackground)
                         .padding(start = 14.dp, top = 12.dp, end = 14.dp),
                 ) {
-                    RksGuessGameHeader(game, remainingSeconds)
+                    if (game.status != "waiting") RksGuessGameHeader(game, remainingSeconds)
                 }
                 Column(
                     Modifier
@@ -2784,7 +2807,7 @@ private fun RksGuessGameScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (game.status == "playing") {
+                    if (game.status == "playing" && !matchIntroduction) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2806,7 +2829,7 @@ private fun RksGuessGameScreen(
                         }
                     }
                     AnimatedContent(
-                        targetState = game.status to game.round,
+                        targetState = (if (matchIntroduction) "matching_success" else game.status) to game.round,
                         transitionSpec = {
                             (fadeIn(appTween(240)) + slideInHorizontally(appTween(320)) { it / 7 }) togetherWith
                                 (fadeOut(appTween(170)) + slideOutHorizontally(appTween(260)) { -it / 7 })
@@ -2815,8 +2838,9 @@ private fun RksGuessGameScreen(
                     ) { (pageStatus, _) ->
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (pageStatus) {
-                "waiting" -> {
-                    RksGuessWaitingCard()
+                "waiting", "matching_success" -> {
+                    GamePanelForMatch { GameMatchWaiting(remainingSeconds, selfAvatar = game.myAvatar, opponentAvatar = game.opponentAvatar,
+                        selfName = game.myNickname, opponentName = "对手", matched = pageStatus == "matching_success") }
                     OutlinedButton(onClick = onLeave, modifier = Modifier.fillMaxWidth()) {
                         Text("取消匹配")
                     }
@@ -2915,89 +2939,19 @@ private fun RksGuessGameScreen(
         }
     }
     }
+    }
 }
 
 @Composable
-private fun RksGuessWaitingCard() {
-    val transition = rememberInfiniteTransition(label = "rksGuessWaiting")
-    val pulse by transition.animateFloat(
-        initialValue = .94f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(appTween(900), RepeatMode.Reverse),
-        label = "rksGuessWaitingPulse",
-    )
-    val glow by transition.animateFloat(
-        initialValue = .08f,
-        targetValue = .2f,
-        animationSpec = infiniteRepeatable(appTween(1_100), RepeatMode.Reverse),
-        label = "rksGuessWaitingGlow",
-    )
-    val dots = List(3) { index ->
-        transition.animateFloat(
-            initialValue = .28f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                appTween(durationMillis = 640, delayMillis = index * 130),
-                RepeatMode.Reverse,
-            ),
-            label = "rksGuessWaitingDot$index",
-        )
-    }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = AppAccent.copy(alpha = .09f + glow)),
-        border = BorderStroke(1.dp, AppAccent.copy(alpha = .25f + glow)),
-        shape = RoundedCornerShape(18.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                Modifier.size(54.dp).graphicsLayer {
-                    scaleX = pulse
-                    scaleY = pulse
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(Modifier.fillMaxSize(), color = AppAccent, strokeWidth = 2.dp)
-            }
-            Text("正在寻找另一位玩家", fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                dots.forEach { dot ->
-                    Box(
-                        Modifier
-                            .size(5.dp)
-                            .graphicsLayer { alpha = dot.value }
-                            .background(AppAccent, CircleShape),
-                    )
-                }
-            }
-            Text("匹配成功后会自动开始第 1 回合。", color = AppTextMuted, fontSize = 12.sp)
-        }
+private fun GamePanelForMatch(content: @Composable () -> Unit) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(22.dp)) {
+        Box(Modifier.padding(20.dp)) { content() }
     }
 }
 
 @Composable
 private fun RksGuessCountdownBar(progress: Float, remainingSeconds: Long) {
-    val transition = rememberInfiniteTransition(label = "rksGuessCountdownUrgency")
-    val urgentPulse by transition.animateFloat(
-        initialValue = .86f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(appTween(460), RepeatMode.Reverse),
-        label = "rksGuessCountdownUrgencyPulse",
-    )
-    LinearProgressIndicator(
-        progress = { progress },
-        modifier = Modifier.fillMaxWidth().graphicsLayer {
-            if (remainingSeconds in 1..10) {
-                alpha = urgentPulse
-                scaleY = 1f + (1f - urgentPulse) * .65f
-            }
-        },
-        color = if (remainingSeconds <= 10) MaterialTheme.colorScheme.error else AppAccent,
-    )
+    GameCountdownBar(progress, remainingSeconds)
 }
 
 @Composable

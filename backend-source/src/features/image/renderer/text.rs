@@ -1,3 +1,20 @@
+pub(super) fn psq_footer(input: &str) -> String {
+    const SITE: &str = "https://phiscorequery.top/";
+    if (input.contains("Phi Score Query") || input.contains("PSQ")) && !input.contains(SITE) {
+        format!("{input} · {SITE}")
+    } else {
+        input.to_string()
+    }
+}
+
+pub(super) fn psq_footer_xml(input: &str, x: &str, newline: bool) -> String {
+    let footer = psq_footer(input);
+    if newline && let Some((first, _)) = footer.rsplit_once(" · https://phiscorequery.top/") {
+        return format!("{}<tspan x=\"{x}\" dy=\"18\">https://phiscorequery.top/</tspan>", escape_xml(first));
+    }
+    escape_xml(&footer)
+}
+
 pub(super) fn escape_xml(input: &str) -> String {
     input
         .replace('&', "&amp;")

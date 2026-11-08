@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
@@ -16,6 +17,7 @@ import xyz.plcliangpicup.phigrosscore.ui.AppViewModel
 import xyz.plcliangpicup.phigrosscore.ui.AppViewModelFactory
 import xyz.plcliangpicup.phigrosscore.ui.PhigrosScoreApp
 import xyz.plcliangpicup.phigrosscore.ui.PhigrosScoreTheme
+import xyz.plcliangpicup.phigrosscore.ui.LocalMusicGames
 
 class MainActivity : ComponentActivity() {
     private lateinit var appViewModel: AppViewModel
@@ -35,7 +37,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             PhigrosScoreTheme(darkTheme = state.isDarkTheme) {
-                PhigrosScoreApp(appViewModel)
+                CompositionLocalProvider(LocalMusicGames provides appViewModel.musicGames) {
+                    PhigrosScoreApp(appViewModel)
+                }
             }
         }
     }

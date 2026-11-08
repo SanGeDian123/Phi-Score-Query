@@ -12,6 +12,7 @@ use crate::state::AppState;
 use crate::save_contract::{Difficulty, DifficultyRecord};
 
 pub(crate) mod bn;
+pub(crate) mod comprehensive;
 mod bn_compute;
 pub(super) mod time_rewind;
 mod context;

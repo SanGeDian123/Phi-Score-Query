@@ -12,9 +12,14 @@ const save = { playerNickname: '本地验证账户', gradeCounts: { AT: { C: 30,
 for (const record of recordList) (save.save.game_record[record.songId] ||= []).push(record);
 save.save.game_record['unknown-test-song'] = [{ difficulty: 'AT', accuracy: 100, score: 1000000, chart_constant: 20 }];
 const author = { nickname: '本地验证玩家', avatar: 'Introduction', rks: 16.4, challengeModeRank: 413 }, sampleSong = catalog.items.find(s => s.id === ap[0].songId);
-export function createMockBackend() {
+export function createMockBackend({ dimensionCount = 5 } = {}) {
   const history = [], posts = [{ id: 'test-post', description: '本地验证：请给这份成绩一些建议。', author, createdAt: new Date().toISOString(), imageUrl: '/suggestion-media/test.png', comments: [], canDelete: true }], feedback = [];
-  let signed = false, game = null, qrPoll = 0;
+  let signed = false, game = null, musicGame = null, qrPoll = 0;
+  const tagCatalog = { version: 1, dataVersion: 1, dimensions: ['读谱','底力','协调','多指','定位','节奏','长标签能力维度','精度'].slice(0, dimensionCount).map((name, i) => ({ id: 'axis-' + i, name })), tags: ['变速','交互','换手','三押','大跨度'].map((name, i) => ({ id: 'tag-' + i, name, description: '本地测试标签定义', weights: { ['axis-' + i]: 1 }, active: true })) };
+  const tagVotes = new Map();
+  for (let i = 0; i < 5; i++) for (let u = 0; u < 3; u++) tagVotes.set(JSON.stringify([sampleSong.id, 'IN', 'tag-' + i, 'fixture-' + u]), 1);
+  const tagRows = () => { const grouped = new Map(); for (const [key, value] of tagVotes) { const [songId, difficulty, tagId, uid] = JSON.parse(key), id = JSON.stringify([songId, difficulty, tagId]); const row = grouped.get(id) || { songId, difficulty, tagId, agree: 0, disagree: 0, mine: 0 }; if (value === 1) row.agree++; if (value === -1) row.disagree++; if (uid === 'me') row.mine = value; grouped.set(id, row); } return [...grouped.values()]; };
+
   const send = (res, status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
   const server = createServer(async (req, res) => {
     try {
@@ -45,6 +50,12 @@ export function createMockBackend() {
         const items = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => ({ rks: 16.8 - (offset + i) * .0008, rksJump: .0008, createdAt: new Date(Date.now() - (offset + i) * 7200000).toISOString() }));
         return send(res, 200, { items, total, currentRks: 16.8, peakRks: 16.8, hasMore: offset + limit < total, nextCursor: offset + limit < total ? String(offset + limit) : undefined });
       }
+      if (path === '/api/v2/chart-tags/catalog') return send(res, 200, tagCatalog);
+      if (path === '/api/v2/chart-tags/summary') return send(res, 200, { version: tagCatalog.version, dataVersion: tagCatalog.dataVersion, items: tagRows().filter(t => t.agree > t.disagree).map(t => ({ ...t, mine: 0 })) });
+      if (path === '/api/v2/chart-tags/chart') return send(res, 200, { version: tagCatalog.version, dataVersion: tagCatalog.dataVersion, items: tagRows().filter(t => t.songId === url.searchParams.get('song_id') && (!url.searchParams.get('difficulty') || t.difficulty === url.searchParams.get('difficulty'))) });
+      if (path === '/api/v2/chart-tags/vote' && req.method === 'PUT') { const key = JSON.stringify([data.songId, data.difficulty, data.tagId, 'me']); if (data.value) tagVotes.set(key, data.value); else tagVotes.delete(key); tagCatalog.dataVersion++; return send(res, 200, { dataVersion: tagCatalog.dataVersion, items: tagRows().filter(t => t.songId === data.songId) }); }
+      if (path === '/api/v2/chart-tags/proposals' && req.method === 'POST') return send(res, 200, { id: 'fixture-proposal', status: 'pending' });
+      if (path === '/api/v2/analysis/comprehensive') return send(res, 200, { algorithmVersion: 'best30-tags-v1', version: 1, dataVersion: tagCatalog.dataVersion, sampleCount: 27, coveredCount: 22, axisMax: 19, axes: tagCatalog.dimensions.map((d,i) => ({ ...d, score: [17.2,16.5,16.9,17.6,null,15.4,16.2,15.8][i], sampleCount: i === 4 ? 0 : 5, supporterCount: i === 4 ? 0 : 3, preliminary: i === 4, representatives: i === 4 ? [] : [{ songId: sampleSong.id, songName: sampleSong.name, difficulty: 'IN', rks: 17.0 }] })), strengths: ['axis-3'], weaknesses: ['axis-1'] });
       if (path === '/api/v2/save') return send(res, 200, save);
       if (path === '/api/v2/songs/search') return send(res, 200, { items: url.searchParams.get('q') === '别名验证' ? [sampleSong] : catalog.items.filter(s => s.name.toLowerCase().includes((url.searchParams.get('q') || '').toLowerCase())) });
       if (path === '/api/v2/songs/achievement-rates') return send(res, 200, { songId: url.searchParams.get('song_id'), songName: '本地验证谱面', difficulty: url.searchParams.get('difficulty'), total: 100, rates: ['AP', 'FC', 'V', 'S', 'A', 'B', 'C', 'F'].map((grade, i) => ({ grade, count: i * 5, rate: i * .05 })), mine: { score: 977000, grade: 'V', exceededRate: .8, exceededCount: 80, topRate: .2 } });
@@ -53,6 +64,18 @@ export function createMockBackend() {
       if (path === '/api/v2/checkin/leaderboard') return send(res, 200, { items: [{ rank: 1, nickname: '本地验证玩家', totalDays: 45 }] });
       if (path === '/api/v2/checkin') { if (req.method === 'POST') signed = true; const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()); return send(res, 200, { serverDate: date, month: url.searchParams.get('month') || date.slice(0, 7), totalCoin: signed ? 145 : 120, totalDays: signed ? 6 : 5, dates: signed ? [date] : [], today: signed ? { date, coin: 25, luck: 87, quoteIndex: 0, chart: { songId: sampleSong.id, songName: sampleSong.name, difficulty: ap[0].difficulty, targetScore: 1000000, targetAccuracy: 100 } } : null }); }
       if (path.startsWith('/api/v2/image/')) { if (data.custom && (data.scores?.length !== 36 || url.searchParams.get('template') !== 'phi-plugin')) return send(res, 400, { detail: '必须提交 36 张谱面' }); res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(picture); }
+      if (path === '/api/v2/analysis/comprehensive/image') { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(picture); }
+      if (path === '/api/v2/games/music' && req.method === 'POST') {
+        musicGame = { gameId: 'music-test', kind: data.kind, mode: data.mode, phase: data.kind === 'guess' ? 'loading' : 'playing', round: 1, totalRounds: 5, stage: 0, revision: 1, serverNowEpochMs: Date.now(), players: [], puzzles: [{ slot: 1, masked: 'R*****' }], artworkReady: false, artworkSource: { round: 1, cropX: .4, cropY: .6 } };
+        return send(res, 200, musicGame);
+      }
+      if (path === '/api/v2/games/music/music-test/artwork') { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(picture); }
+      if (path === '/api/v2/games/music/music-test/action') {
+        if (!musicGame) return send(res, 404, { detail: '游戏不存在' });
+        if (data.action === 'artwork_ready') Object.assign(musicGame, { artworkReady: true, phase: 'playing' });
+        musicGame.revision++; return send(res, 200, musicGame);
+      }
+      if (path === '/api/v2/games/music/music-test') return send(res, musicGame ? 200 : 404, musicGame || {});
       if (path === '/api/v2/games/rks-guess/leaderboard') return send(res, 200, { items: Array.from({ length: 5 }, (_, i) => ({ rank: i + 1, nickname: i === 0 ? '本地验证玩家' : '验证玩家 ' + (i + 1), totalWins: 10 - i, singleWins: 5 - i, publicWins: 5, isMe: i === 0 })), myWins: 10 });
       if (path.startsWith('/api/v2/games/rks-guess/')) {
         const clues = ap.slice(0, 2).map((r, i) => ({ ...r, chartConstant: r.chart_constant, slot: 'B' + (i + 1), songName: catalog.items.find(s => s.id === r.songId).name }));

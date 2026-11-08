@@ -19,7 +19,7 @@ const base = 'http://127.0.0.1:' + webPort;
 const headers = { 'X-PSQ-Request': '1', 'Content-Type': 'application/json' };
 test('closed web beta preserves existing sessions, refresh, proxy APIs and private page access', async t => {
   t.after(async () => { child.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
-  const health = await fetch(base + '/api/health').then(r => r.json()); assert.equal(health.productVersion, 'Pre-0.9.8.0');
+  const health = await fetch(base + '/api/health').then(r => r.json()); assert.equal(health.productVersion, 'Pre-0.9.8.1');
   assert.equal((await fetch(base + '/api/backend/save', { method: 'POST', headers, body: '{}' })).status, 401);
   assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
   assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { ...headers, Origin: 'https://another-origin.test' }, body: '{}' })).status, 403);
@@ -42,6 +42,18 @@ test('closed web beta preserves existing sessions, refresh, proxy APIs and priva
     assert.equal((await fetch(base + '/app/', { headers: { Cookie: 'psq_session=' + invalid }, redirect: 'manual' })).status, 302);
   }
   const auth = { ...headers, Cookie: cookie };
+  await t.test('analysis exports and music games forward auth, binary bytes and raw answers', async () => {
+    assert.equal((await fetch(base + '/api/backend/games/music/music-test/artwork')).status,401);
+    const image=await fetch(base + '/api/backend/analysis/comprehensive/image?format=png&width=2048',{headers:auth});
+    assert.equal(image.status,200);assert.equal(image.headers.get('content-type'),'image/png');assert.ok((await image.arrayBuffer()).byteLength>0);
+    const created=await fetch(base + '/api/backend/games/music',{method:'POST',headers:auth,body:JSON.stringify({kind:'guess',mode:'public',waitForArtwork:true})}).then(r=>r.json());
+    assert.equal(created.phase,'loading');
+    const artwork=await fetch(base + '/api/backend/games/music/music-test/artwork?source=full&round=1',{headers:auth});assert.equal(artwork.status,200);assert.equal(artwork.headers.get('content-type'),'image/png');await artwork.arrayBuffer();
+    const ready=await fetch(base + '/api/backend/games/music/music-test/action',{method:'POST',headers:auth,body:JSON.stringify({action:'artwork_ready',slot:1})}).then(r=>r.json());assert.equal(ready.phase,'playing');
+    const raw='Ｒｅ：Ｄｒｅａｍ（ＶＩＰ）';
+    assert.equal((await fetch(base + '/api/backend/games/music/music-test/action',{method:'POST',headers:auth,body:JSON.stringify({action:'answer',text:raw})})).status,200);
+    const forwarded=history.findLast(h=>h.path==='/api/v2/games/music/music-test/action');assert.equal(forwarded.data.text,raw);assert.equal(forwarded.headers.authorization,'Bearer mock-access');
+  });
   const snapshot = await fetch(base + '/api/backend/save?calculate_rks=true', { method: 'POST', headers: auth, body: '{"taptapVersion":"cn"}' }); assert.equal(snapshot.status, 200); assert.equal(snapshot.headers.get('cache-control'), 'no-store');
   const save = await snapshot.json(); assert.ok(save.rks.b30Charts.length === 30); assert.equal(history.find(h => h.path === '/api/v2/save').headers.authorization, 'Bearer mock-access');
   await t.test('Phi-Plugin B30 uses the shared renderer with 33 records and uncached image responses', async () => {

@@ -1,0 +1,10 @@
+	@musicGamesApi path /api/v2/games/music /api/v2/games/music/*
+	handle @musicGamesApi {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:3939 {
+			header_up -X-Exchange-Secret
+			header_up -X-OpenApi-Token
+		}
+	}

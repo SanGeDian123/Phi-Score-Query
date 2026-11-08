@@ -265,7 +265,7 @@ pub(super) async fn render_ranking_image(
 
     // cache miss：下载/解密/解析存档本体
     let chart_constants = state.chart_constants.snapshot();
-    let parsed = decrypt_image_save_from_meta(meta, chart_constants.clone()).await?;
+    let parsed = decrypt_image_save_from_meta(meta, chart_constants.clone(), user_hash_for_cache.as_deref(), taptap_version).await?;
     let player_avatar = parsed
         .user
         .as_ref()

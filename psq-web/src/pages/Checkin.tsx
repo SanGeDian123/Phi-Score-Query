@@ -28,7 +28,7 @@ export function Checkin({ go }: { go: (page: string) => void }) {
     (async () => {
       setGenerating(true);
       try {
-        const key = 'checkin-card:' + account, cached = retry === 0 ? await readCache<any>(key) : null;
+        const key = 'checkin-card-watermark-url-v1:' + account, cached = retry === 0 ? await readCache<any>(key) : null;
         const result = cached?.date === today.date ? cached : await renderCheckin(today);
         if (!stopped) { setImage(result.blob); setArtError(!!result.artworkMissing); }
         if (!result.artworkMissing) await writeCache(key, { ...result, date: today.date });

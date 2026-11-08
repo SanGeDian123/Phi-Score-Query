@@ -1,0 +1,7 @@
+{
+  "host": "127.0.0.1",
+  "port": 4177,
+  "basePath": "/internal/chart-tags-4f9e6a12b83d",
+  "upstream": "http://127.0.0.1:3939",
+  "origin": "https://phiscorequery.top"
+}

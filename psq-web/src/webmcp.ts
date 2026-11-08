@@ -4,7 +4,7 @@ export function useWebMCP(go: (page: string) => void, authenticated: boolean) {
   useEffect(() => {
     const context = (navigator as any).modelContext || (document as any).modelContext;
     if (!context?.registerTool) return;
-    const navigation = ['home', 'scores', 'song', 'constants', 'leaderboard', 'image', 'more', 'settings', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'suggestions', 'feedback'];
+    const navigation = ['home', 'scores', 'song', 'constants', 'analysis', 'leaderboard', 'image', 'more', 'settings', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'suggestions', 'feedback'];
     const controller = new AbortController();
     const tools = [{
       name: 'navigate_psq', description: 'Open an existing PSQ page visible in the navigation. Requires a signed-in account.',

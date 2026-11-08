@@ -164,20 +164,22 @@ pub(super) fn write_footer(ctx: BnFooterRenderContext<'_>) -> Result<(), AppErro
 
     // 垂直居中：4 行文本块（生成行 + 签名 3 行）视觉高 ≈ 68px，
     // 在 104px 底栏区内上下均分 → 首行 baseline = total - 74。
-    let footer_y = f64::from(total_height) - 74.0;
+    let newline = stats.image_title == "B19";
+    let footer_y = f64::from(total_height) - 74.0 - if newline { 18.0 } else { 0.0 };
+    let footer_lines = if newline { 2 } else { 1 };
 
     // 水平居中：x="50%" + text-anchor="middle"，签名继承此锚点。
     let generated_text = generated_at_utc8_text();
     let line_text = if let Some(custom) = &stats.custom_footer_text
         && !custom.is_empty()
     {
-        format!("{generated_text} · {}", escape_xml(custom))
+        format!("{generated_text} · {}", super::text::psq_footer_xml(custom, "50%", newline))
     } else {
         generated_text
     };
     writeln!(
         svg,
-        r#"<text x="50%" y="{footer_y:.1}" class="text-footer" text-anchor="middle">{line_text}</text>"#
+        r#"<text x="50%" y="{footer_y:.1}" class="text-footer" text-anchor="middle" data-footer-lines="{footer_lines}">{line_text}</text>"#
     )
     .map_err(svg_fmt_error)?;
 

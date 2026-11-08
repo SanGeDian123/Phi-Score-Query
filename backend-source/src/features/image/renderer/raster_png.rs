@@ -19,7 +19,9 @@ pub(super) fn render_svg_to_png_scaled(
         encoder.set_depth(png::BitDepth::Eight);
         if AppConfig::global().image.optimize_speed {
             encoder.set_compression(png::Compression::Fast);
-            encoder.set_filter(png::FilterType::NoFilter);
+            // Cheap row differences greatly reduce smooth backgrounds and repeated card rows.
+            // This changes compression only: every RGBA pixel and output dimension is retained.
+            encoder.set_filter(png::FilterType::Up);
         } else {
             encoder.set_compression(png::Compression::Default);
             encoder.set_filter(png::FilterType::Paeth);
@@ -48,4 +50,25 @@ pub(super) fn render_svg_to_png_scaled(
             .map_err(|e| AppError::ImageRendererError(format!("PNG finish error: {e}")))?;
     }
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    #[test]
+    fn fast_png_keeps_every_pixel_and_reduces_report_transfer_size() {
+        let _=AppConfig::init_global();
+        let svg=r##"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1200"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#172330"/><stop offset="1" stop-color="#6587a5"/></linearGradient></defs><rect width="720" height="1200" fill="url(#g)"/><rect x="45" y="100" width="630" height="125" fill="#334455"/><rect x="45" y="500" width="630" height="125" fill="#334455"/></svg>"##;
+        let scene=RasterScene::parse(svg,None).unwrap();
+        let expected=scene.render_full().unwrap();
+        let output=render_svg_to_png_scaled(svg,false,None).unwrap();
+        let decoded=image::load_from_memory(&output).unwrap().to_rgba8();
+        assert_eq!(decoded.as_raw(),expected.data());
+        let mut old=Vec::new();
+        { let mut encoder=png::Encoder::new(&mut old,720,1200);encoder.set_color(png::ColorType::Rgba);encoder.set_compression(png::Compression::Fast);encoder.set_filter(png::FilterType::NoFilter);
+          encoder.write_header().unwrap().write_image_data(expected.data()).unwrap(); }
+        assert!(output.len()<old.len());
+        eprintln!("lossless PNG row filter: previous={} bytes optimized={} bytes",old.len(),output.len());
+    }
 }

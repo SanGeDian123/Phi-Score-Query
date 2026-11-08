@@ -657,6 +657,8 @@ impl AppConfig {
         CONFIG.get().expect("配置未初始化，请先调用 init_global()")
     }
 
+    pub(crate) fn try_global() -> Option<&'static AppConfig> { CONFIG.get() }
+
     /// 初始化全局配置
     pub fn init_global() -> Result<(), ConfigError> {
         let config = Self::load()?;

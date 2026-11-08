@@ -3,6 +3,7 @@
     <files-path name="shared_b30" path="b30/" />
     <files-path name="shared_p30" path="p30/" />
     <files-path name="shared_custom_ranking" path="custom-ranking/" />
+    <files-path name="shared_analysis" path="analysis-images/" />
     <files-path name="app_updates" path="updates/" />
     <cache-path name="shared_checkin" path="checkin/" />
 </paths>

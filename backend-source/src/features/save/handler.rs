@@ -112,6 +112,36 @@ fn save_cache() -> &'static Cache<String, SaveCacheEntry> {
     })
 }
 
+async fn shared_save_entry(
+    key: Option<String>,
+    load: impl std::future::Future<Output = Result<provider::ParsedSave, AppError>>,
+) -> Result<SaveCacheEntry, AppError> {
+    let create = async {
+        let parsed = Arc::new(load.await?);
+        let data_body_bytes = serialize_save_data_body(parsed.as_ref())?;
+        Ok::<_, AppError>(SaveCacheEntry { parsed, data_body_bytes })
+    };
+    if let Some(key) = key {
+        save_cache().try_get_with(key, create).await
+            .map_err(|e| AppError::Internal(e.to_string()))
+    } else { create.await }
+}
+
+/// Image endpoints have already authenticated the owner and fetched fresh upstream metadata.
+/// Reuse /save's versioned decode and combine simultaneous B30/P30/Best N requests.
+pub(crate) async fn parsed_image_save_from_meta(
+    meta: provider::SaveMeta,
+    chart_constants: Arc<crate::startup::chart_loader::ChartConstantsMap>,
+    owner: Option<&str>,
+    version: Option<&str>,
+) -> Result<Arc<provider::ParsedSave>, AppError> {
+    let key = crate::config::AppConfig::global().save.cache_enabled
+        .then(|| build_save_cache_key(owner, meta.updated_at.as_deref(), version)).flatten();
+    Ok(shared_save_entry(key, async move {
+        provider::get_decrypted_save_from_meta(meta, chart_constants).await.map_err(Into::into)
+    }).await?.parsed)
+}
+
 // Short-lived, owner/region-isolated snapshots for daily recommendations. Normal /save still
 // validates upstream metadata and refreshes this cache on every successful read.
 fn recent_feature_saves() -> &'static Cache<String, Arc<provider::ParsedSave>> {
@@ -309,19 +339,12 @@ async fn fetch_save_with_cache(
                     );
                 }
                 let t_decode = Instant::now();
-                let parsed = provider::get_decrypted_save_from_meta(meta, chart_constants).await?;
-                let parsed = Arc::new(parsed);
-                let data_body_bytes = serialize_save_data_body(parsed.as_ref())?;
+                let entry = shared_save_entry(Some(key.clone()), async move {
+                    provider::get_decrypted_save_from_meta(meta, chart_constants).await.map_err(Into::into)
+                }).await?;
+                let parsed = entry.parsed;
+                let data_body_bytes = entry.data_body_bytes;
                 let save_decode_ms = duration_ms_i64(t_decode.elapsed());
-                save_cache()
-                    .insert(
-                        key.clone(),
-                        SaveCacheEntry {
-                            parsed: parsed.clone(),
-                            data_body_bytes: data_body_bytes.clone(),
-                        },
-                    )
-                    .await;
                 (
                     parsed,
                     data_body_bytes,
@@ -1079,5 +1102,48 @@ mod tests {
         );
         assert!(official_avatar_name("...").is_none());
         assert!(official_avatar_name("\u{e}").is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod image_save_reuse_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    async fn parsed(count: &AtomicUsize) -> Result<provider::ParsedSave, AppError> {
+        count.fetch_add(1,Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Ok(provider::ParsedSave { game_record:HashMap::new(),game_progress:None,user:None,settings:None,game_key:None,summary_parsed:None,updated_at:Some("save1".into()) })
+    }
+    #[tokio::test]
+    async fn image_and_save_requests_share_one_decode_and_separate_owners_versions_regions() {
+        let _=crate::config::AppConfig::init_global();
+        let owner=uuid::Uuid::new_v4().to_string();
+        let key=build_save_cache_key(Some(&owner),Some("save1"),Some("cn")).unwrap();
+        let calls=AtomicUsize::new(0);
+        let (a,b)=tokio::join!(shared_save_entry(Some(key.clone()),parsed(&calls)),shared_save_entry(Some(key.clone()),parsed(&calls)));
+        let a=a.unwrap();let b=b.unwrap();
+        assert!(Arc::ptr_eq(&a.parsed,&b.parsed));assert_eq!(calls.load(Ordering::SeqCst),1);
+        shared_save_entry(Some(key.clone()),parsed(&calls)).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        for (user,save,region) in [(format!("{owner}-other"),"save1","cn"),(owner.clone(),"save2","cn"),(owner.clone(),"save1","global")] {
+            let other=build_save_cache_key(Some(&user),Some(save),Some(region));
+            shared_save_entry(other.clone(),parsed(&calls)).await.unwrap();
+            save_cache().invalidate(&other.unwrap()).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst),4);
+        for _ in 0..2 { shared_save_entry(None,parsed(&calls)).await.unwrap(); }
+        assert_eq!(calls.load(Ordering::SeqCst),6);
+        save_cache().invalidate(&key).await;
+    }
+    #[tokio::test]
+    async fn failed_image_save_decode_is_never_cached() {
+        let _=crate::config::AppConfig::init_global();
+        let key=uuid::Uuid::new_v4().to_string();
+        assert!(shared_save_entry(Some(key.clone()),async{Err(AppError::Internal("temporary".into()))}).await.is_err());
+        let calls=AtomicUsize::new(0);
+        assert!(shared_save_entry(Some(key.clone()),parsed(&calls)).await.is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        save_cache().invalidate(&key).await;
     }
 }

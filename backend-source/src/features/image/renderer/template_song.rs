@@ -213,7 +213,7 @@ pub(super) fn generate_song_svg_with_template(
         footer: SongFooterCtx {
             y: f64::from(height) - 18.0,
             pad: layout.footer_pad,
-            text_xml: escape_xml(footer_text),
+            text_xml: escape_xml(&super::text::psq_footer(footer_text)),
         },
     };
 

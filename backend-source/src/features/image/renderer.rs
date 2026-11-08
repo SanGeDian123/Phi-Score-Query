@@ -26,6 +26,7 @@ mod bn_theme;
 mod leaderboard;
 mod math;
 mod phi_plugin;
+pub(crate) use phi_plugin::comprehensive::generate_comprehensive_svg;
 mod phi_plugin_legacy;
 mod raster_jpeg;
 mod raster_options;

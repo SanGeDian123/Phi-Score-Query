@@ -143,6 +143,6 @@
 
   <text x="{{ layout.footer_padding }}" y="{{ footer.y }}" class="text-footer" text-anchor="start">{{ footer.generated_text_xml }}</text>
   {% if footer.custom_text_xml %}
-    <text x="{{ page.width - layout.footer_padding }}" y="{{ footer.y }}" class="text-footer" text-anchor="end">{{ footer.custom_text_xml }}</text>
+    <text x="{{ page.width - layout.footer_padding }}" y="{{ footer.custom_y }}" class="text-footer" text-anchor="end">{{ footer.custom_text_xml }}</text>
   {% endif %}
 </svg>

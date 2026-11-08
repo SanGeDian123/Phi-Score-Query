@@ -34,7 +34,7 @@ use crate::{
 const ROUND_LIMIT: u8 = 5;
 const TIE_BREAK_ROUND: u8 = 6;
 const ANSWER_WINDOW_MS: i64 = 60_000;
-const WAITING_TTL_MS: i64 = 120_000;
+const WAITING_TTL_MS: i64 = 300_000;
 const PLAYING_TTL_MS: i64 = 10 * 60_000;
 const FINISHED_TTL_MS: i64 = 15 * 60_000;
 const SINGLE_WIN_TOLERANCE: f64 = 0.10;
@@ -113,6 +113,7 @@ pub struct RksGuessClueGroup {
 struct PlayerSnapshot {
     user_id: String,
     nickname: String,
+    avatar: Option<String>,
     rks: f64,
     clues: Vec<RksGuessClue>,
 }
@@ -188,6 +189,8 @@ pub struct RksGuessStatus {
     pub status: String,
     pub role: String,
     pub my_nickname: String,
+    pub my_avatar: Option<String>,
+    pub opponent_avatar: Option<String>,
     pub opponent_ready: bool,
     pub my_round_ready: bool,
     pub opponent_round_ready: bool,
@@ -265,11 +268,12 @@ async fn start_match(
                 Duration::from_millis(SINGLE_TARGET_TIMEOUT_MS),
                 load_anonymous_single_target(&state, user_id),
             ),
-            resolve_player_nickname(&state, &bearer, user_id),
+            crate::features::game_identity::resolve(&state, &bearer, user_id),
         );
         let mut target =
             target.map_err(|_| AppError::Conflict("匿名题库读取超时，请稍后再试".into()))??;
-        target.nickname = nickname;
+        target.nickname = nickname.0;
+        target.avatar = nickname.1;
         target
     } else {
         tokio::time::timeout(
@@ -648,48 +652,14 @@ async fn load_player(
     Ok(PlayerSnapshot {
         user_id: user_id.to_string(),
         nickname,
+        avatar: crate::features::game_identity::save_avatar(&parsed),
         rks: round_to_two(rks.total_rks),
         clues,
     })
 }
 
-async fn resolve_player_nickname(
-    state: &AppState,
-    bearer: &BearerAuthState,
-    user_id: &str,
-) -> String {
-    if let BearerAuthState::Valid(context) = bearer {
-        if let Ok(auth) = crate::features::auth::bearer::decode_embedded_auth_with_claims(
-            &context.token,
-            &context.claims,
-        ) {
-            if let Some(session_token) = auth.session_token.as_deref() {
-                let official = tokio::time::timeout(
-                    Duration::from_millis(3_000),
-                    crate::features::image::handler::nickname::fetch_nickname(
-                        session_token,
-                        auth.taptap_version.as_deref(),
-                    ),
-                )
-                .await
-                .ok()
-                .flatten()
-                .map(|name| name.trim().to_string())
-                .filter(|name| !name.is_empty());
-                if let Some(name) = official {
-                    return name;
-                }
-            }
-        }
-    }
-    if let Some(storage) = state.stats_storage.as_ref() {
-        if let Ok(Some(name)) = storage.player_display_name(user_id).await {
-            if !name.trim().is_empty() {
-                return name;
-            }
-        }
-    }
-    "Phigros Player".into()
+async fn resolve_player_nickname(state: &AppState, bearer: &BearerAuthState, user_id: &str) -> String {
+    crate::features::game_identity::nickname(state, bearer, user_id).await
 }
 
 async fn load_anonymous_single_target(
@@ -735,6 +705,7 @@ async fn load_anonymous_single_target(
         // 对局归属仍是当前玩家；目标 RKS 和线索来自被抽中的匿名快照。
         user_id: current_user_id.to_string(),
         nickname: "Phigros Player".into(),
+        avatar: None,
         rks: round_to_two(target_rks),
         clues,
     })
@@ -1184,6 +1155,8 @@ fn render_status(game: &Game, role: usize) -> RksGuessStatus {
         status: game.status.into(),
         role: role_name(role),
         my_nickname: game.players[role].nickname.clone(),
+        my_avatar: game.players[role].avatar.clone(),
+        opponent_avatar: if game.players.len() == 2 { game.players[opponent_role].avatar.clone() } else { None },
         opponent_ready: game.mode == GameMode::Single || game.players.len() == 2,
         my_round_ready: game.round_ready[role],
         opponent_round_ready: game.players.len() == 2 && game.round_ready[opponent_role],
@@ -1201,7 +1174,8 @@ fn render_status(game: &Game, role: usize) -> RksGuessStatus {
         },
         deadline_at_epoch_ms: current_round
             .map(|round| round.deadline_at_ms)
-            .or(game.result_deadline_at_ms),
+            .or(game.result_deadline_at_ms)
+            .or_else(|| (game.status == "waiting").then_some(game.created_at_ms + WAITING_TTL_MS)),
         clues: current_round.map_or_else(Vec::new, |round| round.clues[role].clone()),
         clue_history: game.clue_history[role].clone(),
         my_answer,
@@ -1289,6 +1263,7 @@ mod tests {
         PlayerSnapshot {
             user_id: id.into(),
             nickname: format!("Player {id}"),
+            avatar: None,
             rks,
             clues: (1..=12)
                 .map(|index| RksGuessClue {
@@ -1324,6 +1299,24 @@ mod tests {
             finish_reason: None,
             result_recorded: false,
         }
+    }
+
+    #[test]
+    fn public_match_keeps_a_fixed_five_minute_deadline() {
+        let mut store = GameStore::default();
+        let mut game = public_game(1);
+        game.status = "waiting";
+        game.current_round = None;
+        game.created_at_ms = 1_000;
+        let id = game.id.clone();
+        assert_eq!(render_status(&game, 0).deadline_at_epoch_ms, Some(301_000));
+        store.waiting.push_back(id.clone());
+        store.games.insert(id.clone(), game);
+        cleanup_store(&mut store, 300_999);
+        assert!(store.games.contains_key(&id));
+        cleanup_store(&mut store, 301_001);
+        assert!(!store.games.contains_key(&id));
+        assert!(!store.waiting.contains(&id));
     }
 
     #[test]
