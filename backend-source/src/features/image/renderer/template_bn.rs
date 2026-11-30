@@ -9,8 +9,11 @@ use sha2::{Digest as _, Sha256};
 use crate::error::AppError;
 
 use super::background_layer::{BACKGROUND_OVERLAY_DARK, BACKGROUND_OVERLAY_WHITE};
+use super::bn_analysis::{MINIMAL_ANALYSIS_HEIGHT, write_rks_histogram};
 use super::bn_header_text::{build_bn_header_text, build_challenge_rank_inner_xml};
+use super::bn_theme::BnThemePalette;
 use super::engine;
+use super::phi_plugin::histogram::RksHistogram;
 use super::math::{u32_from_usize, usize_from_u32};
 use super::resources::{get_blur_background_files, get_scaled_image_data_uri};
 use super::score::to_engine_record;
@@ -22,7 +25,7 @@ use super::template_shared::{
 use super::text::escape_xml;
 use super::time::{generated_at_utc8_text, updated_at_utc_text};
 use super::urls::get_image_href;
-use super::{MAIN_FONT_NAME, PlayerStats, RenderRecord, Theme};
+use super::{AvgAcc, MAIN_FONT_NAME, PlayerStats, RenderRecord, Theme};
 
 // ---------------- BestN（BN）----------------
 
@@ -108,6 +111,8 @@ struct BnTemplateCtx {
     main_section_label_xml: String,
     cards: Vec<CardCtx>,
     footer: FooterCtx,
+    analysis_xml: String,
+    analysis_base_height: Option<u32>,
 }
 
 fn challenge_mode_text(challenge_rank: Option<&(String, String)>) -> String {
@@ -175,6 +180,7 @@ pub(super) fn read_bn_template_layout_override(cfg_path: &Path) -> Option<BnTemp
     read_json_override_cached(cache, cfg_path)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate_bn_svg_with_template<S>(
     scores: &[RenderRecord],
     stats: &PlayerStats,
@@ -183,6 +189,8 @@ pub(super) fn generate_bn_svg_with_template<S>(
     embed_images: bool,
     public_illustration_base_url: Option<&str>,
     template_id: Option<&str>,
+    analysis: Option<&RksHistogram>,
+    avg_acc: &[Option<AvgAcc>],
 ) -> Result<String, AppError>
 where
     S: std::hash::BuildHasher,
@@ -272,6 +280,7 @@ where
         public_illustration_base_url,
         engine_records: engine_records_for_scores.as_slice(),
         push_acc_map,
+        avg_acc,
         layout: &layout,
     };
 
@@ -324,7 +333,14 @@ where
         index += usize_from_u32(columns);
     }
 
-    let total_height = (next_y + layout.footer_height + 10).max(layout.header_height + 200);
+    let mut total_height = (next_y + layout.footer_height + 10).max(layout.header_height + 200);
+    let analysis_base_height = analysis.map(|_| total_height);
+    let mut analysis_xml = String::new();
+    if let Some(analysis) = analysis {
+        write_rks_histogram(&mut analysis_xml, analysis, &BnThemePalette::from_theme(&theme),
+            width, card_gap, next_y, false)?;
+        total_height = total_height.max(next_y + MINIMAL_ANALYSIS_HEIGHT + layout.footer_height + 10);
+    }
     let footer_y = f64::from(total_height - layout.footer_height / 2 + 10);
     let generated_text = generated_at_utc8_text();
     let custom_text_xml = stats
@@ -388,6 +404,8 @@ where
             "B27"
         }),
         cards,
+        analysis_xml,
+        analysis_base_height,
         footer: FooterCtx {
             y: footer_y,
             custom_y: footer_y - if stats.image_title == "B19" { 18.0 } else { 0.0 },

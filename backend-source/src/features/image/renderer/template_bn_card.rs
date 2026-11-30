@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
+use super::bn_analysis::{avg_acc_value, fits_next_to};
 use super::bn_card_acc::{
     format_plain_acc_text, pre_calculated_push_acc_for_score, resolve_push_acc_hint,
 };
@@ -13,7 +14,7 @@ use super::math::{f64_from_usize, round_non_negative_to_u32};
 use super::template_bn::BnTemplateLayout;
 use super::template_shared::{truncate_with_ellipsis, wrap_by_display_width};
 use super::text::escape_xml;
-use super::{COVER_ASPECT_RATIO, RenderRecord, Theme};
+use super::{AvgAcc, COVER_ASPECT_RATIO, RenderRecord, Theme};
 
 #[derive(Debug, Clone, Serialize)]
 struct CoverCtx {
@@ -75,6 +76,7 @@ struct CardTextCtx {
     acc_text_xml: String,
     level_text_xml: String,
     rank_text: String,
+    avg_acc: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +102,7 @@ where
     pub(super) public_illustration_base_url: Option<&'a str>,
     pub(super) engine_records: &'a [engine::RksRecord],
     pub(super) push_acc_map: Option<&'a HashMap<String, engine::PushAccHint, S>>,
+    pub(super) avg_acc: &'a [Option<AvgAcc>],
     pub(super) layout: &'a BnTemplateLayout,
 }
 
@@ -204,6 +207,14 @@ where
     let score_text = bn_template_score_text(score);
 
     let acc_text = format_plain_acc_text(score, push_hint);
+    let avg_acc = if is_ap_card {
+        None
+    } else {
+        avg_acc_value(ctx.avg_acc.get(index).copied().flatten())
+            .map(|value| format!("Avg {value}"))
+            .filter(|label| fits_next_to(&acc_text, 15.0, 400, label, 15.0,
+                f64::from(card_w) - card_padding - text_x))
+    };
     let level_text = bn_level_text(score);
 
     let class_extra = if is_ap_card {
@@ -260,6 +271,7 @@ where
             acc_text_xml: escape_xml(&acc_text),
             level_text_xml: escape_xml(&level_text),
             rank_text: bn_rank_text(index),
+            avg_acc,
         },
     }
 }

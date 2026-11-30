@@ -11,7 +11,7 @@ use super::bn_layout::BnLayout;
 use super::math::u32_from_usize;
 use super::score::to_engine_record;
 use super::svg_error::svg_fmt_error;
-use super::{PlayerStats, RenderRecord};
+use super::{AvgAcc, PlayerStats, RenderRecord};
 
 pub(super) struct BnCardSectionsRenderContext<'a, S>
 where
@@ -21,6 +21,7 @@ where
     pub(super) scores: &'a [RenderRecord],
     pub(super) stats: &'a PlayerStats,
     pub(super) push_acc_map: Option<&'a HashMap<String, engine::PushAccHint, S>>,
+    pub(super) avg_acc: &'a [Option<AvgAcc>],
     pub(super) layout: &'a BnLayout,
     pub(super) theme: &'a Theme,
     pub(super) embed_images: bool,
@@ -44,6 +45,7 @@ where
         scores,
         stats,
         push_acc_map,
+        avg_acc,
         layout,
         theme,
         embed_images,
@@ -76,6 +78,7 @@ where
                 card_y: layout.ap_card_start_y,
                 card_width: layout.main_card_width,
                 is_ap_card: true,
+                avg_acc: None,
                 is_ap_score: true,
                 pre_calculated_push_acc: push_acc,
                 all_engine_records: engine_records_for_scores.as_slice(),
@@ -111,6 +114,7 @@ where
             card_y: y,
             card_width: layout.main_card_width,
             is_ap_card: false,
+            avg_acc: avg_acc.get(index).copied().flatten(),
             is_ap_score,
             pre_calculated_push_acc: push_acc,
             all_engine_records: engine_records_for_scores.as_slice(),

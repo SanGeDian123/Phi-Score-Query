@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use sqlx::Row;
 
 use crate::error::AppError;
@@ -29,18 +31,21 @@ impl StatsStorage {
         for sample in samples {
             sqlx::query(
                 "INSERT INTO chart_achievement_samples
-                 (user_hash,song_id,difficulty,score,is_full_combo,updated_at)
-                 VALUES(?,?,?,?,?,?)
+                 (user_hash,song_id,difficulty,score,is_full_combo,acc,updated_at)
+                 VALUES(?,?,?,?,?,?,?)
                  ON CONFLICT(user_hash,song_id,difficulty) DO UPDATE SET
                    score=excluded.score,
                    is_full_combo=excluded.is_full_combo,
-                   updated_at=excluded.updated_at",
+                   acc=excluded.acc,
+                   updated_at=excluded.updated_at
+                 WHERE excluded.updated_at >= chart_achievement_samples.updated_at",
             )
             .bind(user_hash)
             .bind(&sample.song_id)
             .bind(&sample.difficulty)
             .bind(sample.score)
             .bind(i64::from(sample.is_full_combo))
+            .bind((0.0..=100.0).contains(&sample.acc).then_some(sample.acc))
             .bind(updated_at)
             .execute(&mut *tx)
             .await
@@ -50,6 +55,41 @@ impl StatsStorage {
             .await
             .map_err(|e| AppError::Internal(format!("commit chart achievement samples: {e}")))?;
         Ok(())
+    }
+
+    pub(crate) async fn chart_avg_acc_by_rks(
+        &self,
+        song_ids: &HashSet<&str>,
+        min_rks: f64,
+        max_rks: f64,
+    ) -> Result<HashMap<String, HashMap<String, f64>>, AppError> {
+        let song_ids = serde_json::to_string(song_ids)
+            .map_err(|e| AppError::Internal(format!("encode Avg Acc song IDs: {e}")))?;
+        let rows = sqlx::query_as::<_, (String, String, f64)>(
+            "SELECT sample.song_id, sample.difficulty, AVG(sample.acc)
+             FROM leaderboard_rks player
+             JOIN chart_achievement_samples sample ON sample.user_hash=player.user_hash
+                 AND sample.updated_at=player.updated_at
+             WHERE player.is_hidden=0 AND player.total_rks>=? AND player.total_rks<?
+               AND sample.acc BETWEEN 0.0 AND 100.0
+               AND sample.song_id IN (SELECT value FROM json_each(?))
+               AND NOT EXISTS (SELECT 1 FROM publicly_restricted_users blocked
+                 WHERE blocked.user_hash=player.user_hash)
+             GROUP BY sample.song_id, sample.difficulty
+             HAVING COUNT(*) >= 3",
+        )
+        .bind(min_rks)
+        .bind(max_rks)
+        .bind(song_ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("query chart Avg Acc: {e}")))?;
+
+        let mut averages = HashMap::<String, HashMap<String, f64>>::new();
+        for (song_id, difficulty, acc) in rows {
+            averages.entry(song_id).or_default().insert(difficulty, acc);
+        }
+        Ok(averages)
     }
 
     pub async fn chart_achievement_counts(
@@ -170,6 +210,7 @@ mod tests {
                         difficulty: "AT".into(),
                         score,
                         is_full_combo: fc,
+                        acc: 95.0,
                     }],
                     "2026-08-12T00:00:00Z",
                 )
@@ -202,6 +243,7 @@ mod tests {
                     difficulty: "AT".into(),
                     score: 1_000_000,
                     is_full_combo: true,
+                    acc: 100.0,
                 }],
                 "2026-08-12T01:00:00Z",
             )

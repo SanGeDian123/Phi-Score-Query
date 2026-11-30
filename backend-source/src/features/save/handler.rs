@@ -663,6 +663,7 @@ async fn write_leaderboard_snapshot(
                     difficulty: record.difficulty.to_string(),
                     score: i64::from(record.score),
                     is_full_combo: record.is_full_combo,
+                    acc: f64::from(record.accuracy),
                 })
         })
         .collect();

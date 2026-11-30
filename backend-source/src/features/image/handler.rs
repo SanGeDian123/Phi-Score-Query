@@ -11,6 +11,7 @@ use crate::state::AppState;
 #[cfg(test)]
 use crate::save_contract::{Difficulty, DifficultyRecord};
 
+mod avg_acc;
 pub(crate) mod bn;
 pub(crate) mod comprehensive;
 mod bn_compute;

@@ -10,6 +10,14 @@ use std::sync::Arc;
 
 mod background_layer;
 mod bn;
+mod bn_analysis;
+pub(crate) use bn::generate_svg_string_with_avg_acc;
+
+#[derive(Clone, Copy)]
+pub(crate) struct AvgAcc {
+    pub(crate) acc: f64,
+    pub(crate) stronger_band: bool,
+}
 mod bn_background;
 mod bn_card;
 mod bn_card_acc;
@@ -171,7 +179,7 @@ pub fn generate_svg_string<S>(
 where
     S: std::hash::BuildHasher,
 {
-    bn::generate_svg_string(
+    bn::generate_svg_string_with_avg_acc(
         scores,
         stats,
         push_acc_map,
@@ -179,6 +187,8 @@ where
         embed_images,
         public_illustration_base_url,
         template_id,
+        &[],
+        false,
     )
 }
 

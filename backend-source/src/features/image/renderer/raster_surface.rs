@@ -5,9 +5,11 @@ use resvg::{
     tiny_skia::{Pixmap, Transform},
 };
 
+use super::bn_analysis::{CLASSIC_ANALYSIS_HEIGHT, MINIMAL_ANALYSIS_HEIGHT};
 use super::math::scaled_dimensions;
 
 pub(super) const STRIP_HEIGHT: u32 = 512;
+const STRIP_THRESHOLD: u32 = 2048;
 const MAX_WIDTH: u32 = 2048;
 const MAX_HEIGHT: u32 = 16383;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
@@ -19,6 +21,7 @@ pub(super) struct RasterScene {
     pub(super) width: u32,
     pub(super) height: u32,
     scale: f32,
+    uses_strips: bool,
 }
 
 impl RasterScene {
@@ -27,14 +30,32 @@ impl RasterScene {
             return Err(AppError::Validation(format!("图片宽度须在 1–{MAX_WIDTH} 之间")));
         }
         let opts = super::raster_options::build_usvg_options()?;
-        let tree = usvg::Tree::from_data(svg_data.as_bytes(), &opts)
+        let xml_options = usvg::roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        let doc = usvg::roxmltree::Document::parse_with_options(svg_data, xml_options)
+            .map_err(|e| AppError::ImageRendererError(format!("Failed to parse SVG: {e}")))?;
+        let tree = usvg::Tree::from_xmltree(&doc, &opts)
             .map_err(|e| AppError::ImageRendererError(format!("Failed to parse SVG: {e}")))?;
         let src_size = tree.size().to_int_size();
         let (width, height, scale) = scaled_dimensions(src_size.width(), src_size.height(), target_width);
         if width > MAX_WIDTH || height > MAX_HEIGHT || u64::from(width) * u64::from(height) > MAX_PIXELS {
             return Err(AppError::Validation("图片尺寸过大，请降低图片宽度".into()));
         }
-        Ok(Self { tree, width, height, scale })
+        // A translation into a render strip can change edge antialiasing.
+        // Use the original canvas height when choosing the mode for an extended B30.
+        let base_height = doc.root_element().attribute("data-b30-analysis-base-height")
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|base| matches!(src_size.height().checked_sub(*base),
+                Some(CLASSIC_ANALYSIS_HEIGHT | MINIMAL_ANALYSIS_HEIGHT)))
+            .unwrap_or(src_size.height());
+        let (_, raster_base_height, _) = scaled_dimensions(src_size.width(), base_height, target_width);
+        Ok(Self { tree, width, height, scale, uses_strips: raster_base_height > STRIP_THRESHOLD })
+    }
+
+    pub(super) fn uses_strips(&self) -> bool {
+        self.uses_strips
     }
 
     pub(super) fn render_strip(&self, top: u32, rows: u32) -> Result<(Pixmap, usize), AppError> {
@@ -52,7 +73,7 @@ impl RasterScene {
     pub(super) fn render_full(&self) -> Result<Pixmap, AppError> {
         let mut pixmap = Pixmap::new(self.width, self.height)
             .ok_or_else(|| AppError::ImageRendererError("Failed to create pixmap".into()))?;
-        if self.height <= 2048 {
+        if !self.uses_strips() {
             render(&self.tree, Transform::from_scale(self.scale, self.scale), &mut pixmap.as_mut());
         } else {
             let stride = self.width as usize * 4;

@@ -4,6 +4,7 @@ use crate::error::AppError;
 use crate::features::image::Theme;
 use crate::rks_contract::engine;
 
+use super::bn_analysis::{avg_acc_value, fits_next_to};
 use super::bn_card_acc::format_acc_text;
 use super::bn_card_badges::{CardBadgeRenderContext, write_card_badges};
 use super::bn_card_cover::{bn_cover_clip_id, resolve_card_cover_href};
@@ -11,7 +12,7 @@ use super::bn_card_text::{bn_level_text, bn_rank_text, bn_score_text};
 use super::math::round_non_negative_to_u32;
 use super::svg_error::svg_fmt_error;
 use super::text::{escape_xml, estimate_bn_song_name_width_px};
-use super::{COVER_ASPECT_RATIO, RenderRecord};
+use super::{AvgAcc, COVER_ASPECT_RATIO, RenderRecord};
 
 // 单个成绩卡片的手写 SVG 渲染参数。
 pub(super) struct CardRenderInfo<'a> {
@@ -22,6 +23,7 @@ pub(super) struct CardRenderInfo<'a> {
     pub(super) card_y: u32,
     pub(super) card_width: u32,
     pub(super) is_ap_card: bool,
+    pub(super) avg_acc: Option<AvgAcc>,
     pub(super) is_ap_score: bool,
     pub(super) pre_calculated_push_acc: Option<engine::PushAccHint>,
     pub(super) all_engine_records: &'a [engine::RksRecord],
@@ -41,6 +43,7 @@ pub(super) fn generate_card_svg(info: CardRenderInfo) -> Result<(), AppError> {
         card_y,
         card_width,
         is_ap_card,
+        avg_acc,
         is_ap_score,
         pre_calculated_push_acc,
         all_engine_records,
@@ -139,6 +142,16 @@ pub(super) fn generate_card_svg(info: CardRenderInfo) -> Result<(), AppError> {
         r#"<text x="{text_x}" y="{score_y:.1}" class="text-score">{score_text}</text>"#
     )
     .map_err(svg_fmt_error)?;
+
+    let avg_right = f64::from(card_width) - 7.0;
+    if let Some(value) = avg_acc_value(avg_acc)
+        && fits_next_to(&score_text, 30.0, 700, &value, 10.0, avg_right - text_x)
+    {
+        writeln!(svg, r#"<g class="b30-avg-acc text-level" text-anchor="end">
+<text x="{avg_right}" y="{:.1}" font-size="9">Avg</text>
+<text x="{avg_right}" y="{:.1}" font-size="10">{value}</text>
+</g>"#, score_y - 12.0, score_y + 0.5).map_err(svg_fmt_error)?;
+    }
 
     // 如果是用户生成的数据，在分数旁边添加 "U" 标签
     if is_user_generated {

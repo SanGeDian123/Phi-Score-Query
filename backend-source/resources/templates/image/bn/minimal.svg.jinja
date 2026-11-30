@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg"
      xmlns:xlink="http://www.w3.org/1999/xlink"
      width="{{ page.width }}" height="{{ page.height }}"
-     viewBox="0 0 {{ page.width }} {{ page.height }}">
+     viewBox="0 0 {{ page.width }} {{ page.height }}"{% if analysis_base_height %} data-b30-analysis-base-height="{{ analysis_base_height }}"{% endif %}>
   <defs>
     <clipPath id="avatar-clip">
       <rect x="54" y="55" width="250" height="140" rx="18" ry="18" />
@@ -125,11 +125,13 @@
           <text x="{{ c.text.song_x }}" y="{{ c.text.song_y + loop.index0 * 22 }}" class="text song"{% if c.text.song_name_lines_xml|length > 1 %} style="font-size:15px"{% endif %}>{{ line }}</text>
         {% endfor %}
         <text x="{{ c.text.score_x }}" y="{{ c.text.score_y }}" class="text score">{{ c.text.score_text }}</text>
-        <text x="{{ c.text.acc_x }}" y="{{ c.text.acc_y }}" class="text muted detail">{{ c.text.acc_text_xml }}</text>
+        <text x="{{ c.text.acc_x }}" y="{{ c.text.acc_y }}" class="text muted detail">{{ c.text.acc_text_xml }}</text>{% if c.text.avg_acc %}
+        <text x="{{ c.w - 10 }}" y="{{ c.text.acc_y }}" class="text muted detail b30-avg-acc" text-anchor="end">{{ c.text.avg_acc }}</text>{% endif %}
         <text x="{{ c.text.level_x }}" y="{{ c.text.level_y }}" class="text muted detail">{{ c.text.level_text_xml }}</text>
       </g>
     {% endfor %}
-  </g>
+  </g>{% if analysis_xml %}
+  {{ analysis_xml | safe }}{% endif %}
 
   <text x="{{ layout.footer_padding }}" y="{{ footer.y }}" class="footer" text-anchor="start">{{ footer.generated_text_xml }}</text>
   {% if footer.custom_text_xml %}

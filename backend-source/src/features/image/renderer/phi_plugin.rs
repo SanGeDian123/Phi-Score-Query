@@ -24,7 +24,7 @@ use super::template_shared::truncate_with_ellipsis;
 use super::text::escape_xml;
 use super::{MAIN_FONT_NAME, PlayerStats, RenderRecord};
 
-mod histogram;
+pub(super) mod histogram;
 pub(super) mod comprehensive;
 
 // The upstream Phi-Plugin HTML is authored on a 1200 px canvas. These values

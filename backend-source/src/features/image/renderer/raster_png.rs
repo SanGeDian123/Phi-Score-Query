@@ -29,7 +29,7 @@ pub(super) fn render_svg_to_png_scaled(
         let mut writer = encoder
             .write_header()
             .map_err(|e| AppError::ImageRendererError(format!("PNG write_header error: {e}")))?;
-        if scene.height <= 2048 {
+        if !scene.uses_strips() {
             let mut pixmap = scene.render_full()?;
             if is_user_generated { pixmap.data_mut()[..4].copy_from_slice(&[0x01, 0x02, 0x03, 0xFF]); }
             writer.write_image_data(pixmap.data()).map_err(|e| AppError::ImageRendererError(format!("PNG write_image_data error: {e}")))?;

@@ -9,22 +9,22 @@ use super::{PHI_PLUGIN_FONT_NAME, RenderRecord};
 // and resources/html/b19/b19.{art,css}. Use the full-width, histogram-only panel.
 pub(super) const HEIGHT: f64 = 310.0;
 
-struct Slot {
-    label: String,
-    rks: f64,
-    is_phi: bool,
+pub(in crate::features::image::renderer) struct Slot {
+    pub(in crate::features::image::renderer) label: String,
+    pub(in crate::features::image::renderer) rks: f64,
+    pub(in crate::features::image::renderer) is_phi: bool,
 }
 
-pub(super) struct RksHistogram {
-    slots: Vec<Slot>,
-    average: f64,
+pub(in crate::features::image::renderer) struct RksHistogram {
+    pub(in crate::features::image::renderer) slots: Vec<Slot>,
+    pub(in crate::features::image::renderer) average: f64,
     domain_min: f64,
     domain_max: f64,
     step: f64,
 }
 
 impl RksHistogram {
-    pub(super) fn new(phi: &[RenderRecord], best: &[RenderRecord]) -> Option<Self> {
+    pub(in crate::features::image::renderer) fn new(phi: &[RenderRecord], best: &[RenderRecord]) -> Option<Self> {
         let mut slots = Vec::with_capacity(30);
         for (records, limit, prefix, is_phi) in [(phi, 3, 'P', true), (best, 27, 'B', false)] {
             for (index, record) in records.iter().take(limit).enumerate() {
@@ -74,8 +74,13 @@ impl RksHistogram {
         })
     }
 
-    fn position(&self, rks: f64) -> f64 {
+    pub(in crate::features::image::renderer) fn position(&self, rks: f64) -> f64 {
         ((rks - self.domain_min) / (self.domain_max - self.domain_min)).clamp(0.0, 1.0)
+    }
+
+    pub(in crate::features::image::renderer) fn ticks(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let count = ((self.domain_max - self.domain_min) / self.step).round() as usize;
+        (0..=count).map(move |index| (self.domain_min + index as f64 * self.step, index as f64 / count as f64))
     }
 
     pub(super) fn write_svg(&self, svg: &mut String, y: f64) -> Result<(), AppError> {
@@ -131,10 +136,8 @@ impl RksHistogram {
         }
 
         // Grid and labels sit above the bars, as in the HTML's histogram-scale.
-        let tick_count = ((self.domain_max - self.domain_min) / self.step).round() as usize;
-        for index in 0..=tick_count {
-            let value = self.domain_min + index as f64 * self.step;
-            let tick_y = BASELINE - index as f64 / tick_count as f64 * PLOT_HEIGHT;
+        for (value, position) in self.ticks() {
+            let tick_y = BASELINE - position * PLOT_HEIGHT;
             writeln!(svg, r##"<path d="M109 {tick_y:.3} H1080" stroke="#fff" stroke-opacity=".12" stroke-dasharray="3 3"/>
 <rect x="110" y="{:.3}" width="27" height="12" fill="#000" fill-opacity=".7"/>
 <text x="111" y="{:.3}" font-size="8" opacity=".5">{value:.2}</text>"##, tick_y - 7.0, tick_y + 2.0)

@@ -37,6 +37,7 @@ pub struct ChartAchievementSample {
     pub difficulty: String,
     pub score: i64,
     pub is_full_combo: bool,
+    pub acc: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]

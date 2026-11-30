@@ -179,8 +179,15 @@ pub(super) async fn render_ranking_image(
     // SVG 模式强制外链曲绘且不内嵌图片；缓存维度在同一处归一化，避免 hit/put 分叉。
     let output = ImageOutputCacheSpec::from_query(&q, req.embed_images);
     let app_version = normalized_app_version(req.app_version.as_deref());
+    let show_classic_minimal_analysis = mode == BnMode::B30
+        && !time_rewind
+        && matches!(q.template.as_deref(), None | Some("minimal"));
     let filtered_cache_version = if time_rewind {
         format!("{updated_for_cache}:known-song-filter-v1:time-rewind-20250214-{}", super::time_rewind::P1_RULES_VERSION)
+    } else if show_classic_minimal_analysis && q.template.is_none() {
+        format!("{updated_for_cache}:known-song-filter-v1:classic-minimal-b30-analysis:classic-backdrop-v2")
+    } else if show_classic_minimal_analysis {
+        format!("{updated_for_cache}:known-song-filter-v1:classic-minimal-b30-analysis")
     } else { format!("{updated_for_cache}:known-song-filter-v1") };
     let fmt_code = output.fmt_code;
     let embed_images_effective = output.embed_images_effective;
@@ -344,6 +351,11 @@ pub(super) async fn render_ranking_image(
             else { image_footer_text(app_version.as_deref()) },
         is_user_generated: false,
     };
+    let avg_acc = if show_classic_minimal_analysis {
+        super::avg_acc::load_avg_acc(state.stats_storage.as_deref(), exact_rks, &top).await
+    } else {
+        Vec::new()
+    };
 
     // 等待许可与渲染分段计时
     // 统计用：提前提取曲目 ID，避免后续把 `top` move 进阻塞线程后不可用。
@@ -362,7 +374,7 @@ pub(super) async fn render_ranking_image(
     // 克隆一份 top 用于后续 v4 签名计算 Merkle 树（top 将被 move 入 SVG 生成闭包）。
     let top_for_sig = top.clone();
     let svg = spawn_blocking_svg_generation(&render_permit, move || {
-        renderer::generate_svg_string(
+        renderer::generate_svg_string_with_avg_acc(
             &top,
             &stats,
             Some(&push_acc_map),
@@ -370,6 +382,8 @@ pub(super) async fn render_ranking_image(
             embed_images_effective,
             svg_options.public_base_url(),
             svg_options.template_id(),
+            &avg_acc,
+            show_classic_minimal_analysis,
         )
     })
     .await?;

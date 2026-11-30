@@ -360,6 +360,7 @@ impl StatsStorage {
             .map_err(|e| AppError::Internal(format!("init schema: {e}")))?;
         // `daily_agg` 在 fast-path 中需要按 feature/route/max(ts_utc) 输出 last_ts，
         // 而初始建表不含该列，需幂等补一次。
+        self.ensure_chart_achievement_acc_column().await?;
         self.ensure_daily_agg_last_ts_column().await?;
         self.ensure_user_profile_player_columns().await?;
         Ok(())
@@ -396,6 +397,26 @@ impl StatsStorage {
     }
 
     /// 为历史上未包含 `last_ts` 列的 `daily_agg` 表幂等补列；已存在时跳过。
+    async fn ensure_chart_achievement_acc_column(&self) -> Result<(), AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await
+            .map_err(|e| AppError::Internal(format!("begin chart achievement migration: {e}")))?;
+        let has_acc = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chart_achievement_samples') WHERE name='acc')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::Internal(format!("table_info chart_achievement_samples: {e}")))?;
+        if !has_acc {
+            sqlx::query("ALTER TABLE chart_achievement_samples ADD COLUMN acc REAL")
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Internal(format!("alter chart_achievement_samples acc: {e}")))?;
+        }
+        tx.commit().await
+            .map_err(|e| AppError::Internal(format!("commit chart achievement migration: {e}")))
+    }
+
+
     async fn ensure_daily_agg_last_ts_column(&self) -> Result<(), AppError> {
         let rows = sqlx::query("PRAGMA table_info(daily_agg)")
             .fetch_all(&self.pool)

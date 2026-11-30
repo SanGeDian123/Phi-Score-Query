@@ -33,11 +33,18 @@ pub(super) struct BnBackgroundLayerRenderContext<'a> {
 pub(super) fn write_svg_open(
     svg: &mut String,
     width: u32,
-    total_height: u32,
+    base_height: u32,
+    analysis_height: u32,
 ) -> Result<(), AppError> {
+    let total_height = base_height + analysis_height;
+    let analysis_attr = if analysis_height > 0 {
+        format!(r#" data-b30-analysis-base-height="{base_height}""#)
+    } else {
+        String::new()
+    };
     writeln!(
         svg,
-        r#"<svg width="{width}" height="{total_height}" viewBox="0 0 {width} {total_height}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">"#
+        r#"<svg width="{width}" height="{total_height}" viewBox="0 0 {width} {total_height}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"{analysis_attr}>"#
     )
     .map_err(svg_fmt_error)
 }
