@@ -227,6 +227,7 @@ pub async fn get_public_profile(
 
     let mut resp = PublicProfileResponse {
         alias: alias.clone(),
+        sponsor_highlight: r.try_get("sponsor_highlight").unwrap_or(false),
         score,
         updated_at,
         rks_composition: None,

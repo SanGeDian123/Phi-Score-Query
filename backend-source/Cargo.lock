@@ -3110,12 +3110,14 @@ dependencies = [
  "pbkdf2",
  "percent-encoding",
  "phi-save-codec",
+ "pinyin",
  "png 0.17.16",
  "pprof",
  "qrcode",
  "rand 0.8.6",
  "reqwest",
  "resvg",
+ "ring",
  "sd-notify",
  "serde",
  "serde_json",
@@ -3150,6 +3152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "phi-shadow-alpha"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3160,6 +3169,12 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "pkcs1"
@@ -3693,14 +3708,17 @@ dependencies = [
 [[package]]
 name = "resvg"
 version = "0.43.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7314563c59c7ce31c18e23ad3dd092c37b928a0fa4e1c0a1a6504351ab411d1"
 dependencies = [
  "gif 0.13.3",
  "image-webp 0.1.3",
  "log",
+ "moka",
+ "once_cell",
+ "phi-shadow-alpha",
  "pico-args",
+ "png 0.17.16",
  "rgb",
+ "sha2",
  "svgtypes",
  "tiny-skia",
  "usvg",

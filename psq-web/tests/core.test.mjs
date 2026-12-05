@@ -100,6 +100,22 @@ test('custom chart mapping removes duplicate main AP and submits exactly 36 reco
   assert.equal(mapped.filter(r => r.mirrored && r.sourceIndex === 0).length, 1);
   assert.throws(() => custom.customScores(Array.from({ length: 36 }, custom.emptyChart), custom.customRows(Array(36).fill(null)), songs, 'b30'));
 });
+test('custom B30 preserves imported FC without marking ordinary high scores as FC', () => {
+  const songs = Array.from({ length: 36 }, (_, i) => ({ id: 'fc-' + i, name: String(i), chartConstants: { at: 18 - i * 0.01 } }));
+  const records = songs.map((song, i) => ({
+    songId: song.id, songName: song.name, difficulty: 'AT', isFullCombo: i !== 4,
+    score: i < 3 ? 1000000 : 997738, accuracy: i < 3 ? 100 : 99.97, rks: 18 - i * 0.02,
+  }));
+  const charts = custom.importRanking(records, 'b30');
+  const keys = charts.map(chart => chart.songId ? chart.songId + ':' + chart.difficulty : null);
+  const rows = custom.customRows(custom.customValues(charts, songs, 'b30'), keys);
+  const scores = custom.customScores(charts, rows, songs, 'b30');
+  assert.equal(scores.find(score => score.song === 'fc-3').isFullCombo, true);
+  assert.equal(scores.find(score => score.song === 'fc-4').isFullCombo, false);
+  charts.find(chart => chart.songId === 'fc-3').isFullCombo = false;
+  const updated = custom.customScores(charts, rows, songs, 'b30');
+  assert.equal(updated.find(score => score.song === 'fc-3').isFullCombo, false);
+});
 test('unknown songs stay out of all snapshot score lists and account changes compare correctly', () => {
   const songs = [{ id: 'known', name: '曲目', chartConstants: { in: 16 } }];
   const raw = { save: { game_record: { known: [{ difficulty: 'IN', score: 1000000, accuracy: 100, is_full_combo: true }], unknown: [{ difficulty: 'IN', score: 1000000, accuracy: 100 }] } }, rks: { totalRks: 16, b30Charts: [{ songId: 'known', difficulty: 'IN', rks: 16 }, { songId: 'unknown', difficulty: 'IN', rks: 18 }] } };

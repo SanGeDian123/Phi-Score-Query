@@ -21,6 +21,7 @@ mod display;
 pub(crate) mod nickname;
 mod output;
 pub(crate) mod p30;
+mod phi_plugin_status;
 mod runtime;
 mod save_flow;
 mod score;

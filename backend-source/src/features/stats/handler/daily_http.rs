@@ -139,7 +139,7 @@ pub async fn get_daily_http(
         end,
         q.route.as_deref(),
         q.method.as_deref(),
-        top,
+        Some(top),
     )
     .await?;
 

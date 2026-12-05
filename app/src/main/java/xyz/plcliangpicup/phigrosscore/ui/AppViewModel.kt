@@ -36,6 +36,7 @@ import xyz.plcliangpicup.phigrosscore.data.RksGuessStatus
 import xyz.plcliangpicup.phigrosscore.data.SongScoreResult
 import xyz.plcliangpicup.phigrosscore.data.SongScoreImageStyle
 import xyz.plcliangpicup.phigrosscore.data.SuggestionPost
+import xyz.plcliangpicup.phigrosscore.data.SponsorSettings
 import xyz.plcliangpicup.phigrosscore.data.ChartAchievementResponse
 import xyz.plcliangpicup.phigrosscore.data.CustomRankingImageScore
 import xyz.plcliangpicup.phigrosscore.data.SongInfo
@@ -48,6 +49,8 @@ import xyz.plcliangpicup.phigrosscore.data.RksTrendRange
 import xyz.plcliangpicup.phigrosscore.data.loadRksHistoryRange
 
 enum class AppPage { HOME, B30, SONG, CONSTANT_TABLE, LEADERBOARD, IMAGE, MORE, SETTINGS, RKS_TREND }
+
+enum class StartupPrompt { ANNOUNCEMENT, SURVEY, SPONSOR }
 
 data class AppUiState(
     val rksHistory: RksHistoryResponse? = null,
@@ -100,6 +103,8 @@ data class AppUiState(
     val constantTableEntries: List<ConstantTableEntry> = emptyList(),
     val leaderboard: LeaderboardSnapshot? = null,
     val isLeaderboardLoading: Boolean = false,
+    val isLeaderboardPageLoading: Boolean = false,
+    val leaderboardPageError: String? = null,
     val suggestionPost: SuggestionPost? = null,
     val ownSuggestionPosts: List<SuggestionPost> = emptyList(),
     val commentedSuggestionPosts: List<SuggestionPost> = emptyList(),
@@ -113,6 +118,9 @@ data class AppUiState(
     val checkin: xyz.plcliangpicup.phigrosscore.data.CheckinStatus? = null,
     val checkinLoading: Boolean = false,
     val checkinError: String? = null,
+    val checkinTimeLeaderboard: xyz.plcliangpicup.phigrosscore.data.CheckinTimeLeaderboard? = null,
+    val checkinTimeRanksLoading: Boolean = false,
+    val checkinTimeRanksError: String? = null,
     val checkinRanks: List<xyz.plcliangpicup.phigrosscore.data.CheckinRank> = emptyList(),
     val rksGuessGame: RksGuessStatus? = null,
     val rksGuessLeaderboard: xyz.plcliangpicup.phigrosscore.data.RksGuessWinLeaderboard? = null,
@@ -132,9 +140,15 @@ data class AppUiState(
     val showSuggestionSwipeGuide: Boolean = true,
     val showNavigationGuide: Boolean = true,
     val showExperienceSurveyPrompt: Boolean = false,
+    val startupSaveRefreshPending: Boolean = false,
     val loginProgress: LoginProgress = LoginProgress.Idle,
     val availableAppUpdate: AppUpdateManifest? = null,
+    val appUpdateRequestedManually: Boolean = false,
     val announcement: AppAnnouncement? = null,
+    val startupAnnouncementChecked: Boolean = false,
+    val startupPrompt: StartupPrompt? = null,
+    val sponsorSettings: SponsorSettings? = null,
+    val sponsorSettingsBusy: Boolean = false,
     val announcementHistory: List<AppAnnouncement> = emptyList(),
     val isAnnouncementHistoryLoading: Boolean = false,
     val hasLoadedAnnouncementHistory: Boolean = false,
@@ -144,6 +158,7 @@ data class AppUiState(
     val appUpdateDownloadedBytes: Long = 0L,
     val appUpdateTotalBytes: Long = 0L,
     val downloadedAppUpdate: File? = null,
+    val appUpdateDownloadError: String? = null,
     val message: String? = null,
     val moderationStatus: UserModerationStatus? = null,
     val isSubmittingModerationAppeal: Boolean = false,
@@ -174,6 +189,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             showNavigationGuide = repository.shouldShowNavigationGuide,
             showRksTrendGuide = repository.shouldShowRksTrendGuide,
             showExperienceSurveyPrompt = repository.shouldShowExperienceSurveyPrompt,
+            startupSaveRefreshPending = repository.hasSession && repository.autoRefreshOnLaunch,
             showImagePagerGuide = repository.shouldShowImagePagerGuide,
             showSuggestionSwipeGuide = repository.shouldShowSuggestionSwipeGuide,
             suggestionNotificationsEnabled = repository.suggestionNotificationsEnabled,
@@ -184,6 +200,9 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var announcementHistoryJob: Job? = null
+    private var startupPromptShownThisVisit = false
+    private var sponsorVisitRecorded = false
+    private var sponsorPromptShownThisVisit = false
     private var firstLoginImageJob: Job? = null
     private var imageTimerJob: Job? = null
     private var p30ImageTimerJob: Job? = null
@@ -199,6 +218,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     private val scoreRefreshMutex = Mutex()
     private var b30RefreshJob: Job? = null
     private var leaderboardRefreshJob: Job? = null
+    private var leaderboardPageJob: Job? = null
     private var rksHistoryJob: Job? = null
     private var latestAchievementSearchQuery = ""
     private var generateImagePairAfterNextRefresh = false
@@ -210,14 +230,16 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             repository.moderationRefreshRequests.collect { refreshModerationStatus() }
         }
         viewModelScope.launch {
-            runCatching { repository.fetchPendingAnnouncement() }
-                .onSuccess { announcement ->
-                    if (announcement != null) {
-                        _state.update { it.copy(announcement = announcement) }
-                    }
-                }
+            val announcement = try {
+                repository.fetchPendingAnnouncement()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            _state.update { it.copy(announcement = announcement, startupAnnouncementChecked = true) }
         }
-        viewModelScope.launch {
+        val startupSaveJob = viewModelScope.launch {
             val cached = repository.cachedSnapshot()
             if (cached != null) {
                 repository.activateUnknownTrackIds(repository.unknownTrackIds + cached.unknownSongIds)
@@ -253,8 +275,13 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                 generateInitialImagePair()
             }
             if (repository.hasSession && repository.autoRefreshOnLaunch) {
+                _state.update { it.copy(startupSaveRefreshPending = true) }
                 refreshB30(showLoading = cached == null, preserveMessage = true)
+                b30RefreshJob?.join()
             }
+        }
+        startupSaveJob.invokeOnCompletion {
+            _state.update { it.copy(startupSaveRefreshPending = false) }
         }
     }
 
@@ -320,7 +347,9 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         if (_state.value.timeRewindStartedAt != null || _state.value.timeRewindConfirmation) return
         if (_state.value.timeRewindMode && page !in timeRewindPages) return
         _state.update { it.copy(page = if (page == AppPage.CONSTANT_TABLE) AppPage.SONG else page) }
+        if (page != AppPage.LEADERBOARD) cancelLeaderboardPage()
         if (page == AppPage.LEADERBOARD && _state.value.leaderboard == null) refreshLeaderboard()
+        if (page == AppPage.SETTINGS) loadSponsorSettings()
         if (page == AppPage.RKS_TREND) {
             dismissRksTrendGuide()
             refreshRksHistory()
@@ -409,7 +438,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
 
     fun dismissExperienceSurveyPrompt() {
         repository.markExperienceSurveyPromptShown()
-        _state.update { it.copy(showExperienceSurveyPrompt = false) }
+        _state.update { it.copy(showExperienceSurveyPrompt = false, startupPrompt = null) }
     }
 
     fun dismissImagePagerGuide() {
@@ -424,7 +453,71 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
-    fun dismissAnnouncement() = _state.update { it.copy(announcement = null) }
+    fun dismissAnnouncement() {
+        _state.value.announcement?.let { repository.markAnnouncementSeen(it.id) }
+        _state.update { it.copy(announcement = null, startupPrompt = null) }
+    }
+
+    internal fun presentStartupPrompt() {
+        val current = _state.value
+        if (startupPromptShownThisVisit || current.startupPrompt != null || !current.canScheduleStartupPrompt()) return
+        val prompt = when {
+            current.announcement != null -> StartupPrompt.ANNOUNCEMENT
+            current.unknownTrackNoticeIds.isNotEmpty() -> return
+            current.showExperienceSurveyPrompt -> StartupPrompt.SURVEY
+            sponsorVisitRecorded -> return
+            else -> {
+                sponsorVisitRecorded = true
+                if (!repository.claimSponsorPromptForVisit()) return
+                StartupPrompt.SPONSOR
+            }
+        }
+        startupPromptShownThisVisit = true
+        if (prompt == StartupPrompt.SPONSOR) {
+            sponsorPromptShownThisVisit = true
+        }
+        _state.update { it.copy(startupPrompt = prompt) }
+    }
+
+    internal fun finishSponsorVisit() {
+        if (!sponsorPromptShownThisVisit) repository.completeSponsorVisit()
+        sponsorVisitRecorded = false
+        sponsorPromptShownThisVisit = false
+        startupPromptShownThisVisit = false
+        dismissSponsorPrompt()
+    }
+
+    internal fun dismissSponsorPrompt() = _state.update {
+        if (it.startupPrompt == StartupPrompt.SPONSOR) it.copy(startupPrompt = null) else it
+    }
+
+    suspend fun loadSponsors(): List<String> = repository.fetchSponsors()
+
+    private var sponsorSettingsJob: Job? = null
+
+    fun loadSponsorSettings() = requestSponsorSettings(null)
+
+    fun setSponsorHighlightVisible(visible: Boolean) = requestSponsorSettings(visible)
+
+    private fun requestSponsorSettings(visible: Boolean?) {
+        if (!_state.value.isLoggedIn || sponsorSettingsJob?.isActive == true) return
+        sponsorSettingsJob = viewModelScope.launch {
+            _state.update { it.copy(sponsorSettingsBusy = true) }
+            try {
+                val settings = repository.sponsorSettings(visible)
+                _state.update {
+                    val badgeChanged = visible != null || it.sponsorSettings?.let { previous -> previous != settings } == true
+                    it.copy(sponsorSettings = settings, leaderboard = it.leaderboard.takeUnless { badgeChanged })
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (visible != null) _state.update { it.copy(message = readableError(error)) }
+            } finally {
+                _state.update { it.copy(sponsorSettingsBusy = false) }
+            }
+        }
+    }
 
     fun refreshAnnouncementHistory() {
         announcementHistoryJob?.cancel()
@@ -580,11 +673,13 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                     _state.update {
                         it.copy(
                             availableAppUpdate = update,
+                            appUpdateRequestedManually = update != null && !silent,
                             isCheckingAppUpdate = false,
                             isDownloadingAppUpdate = false,
                             appUpdateDownloadedBytes = 0L,
                             appUpdateTotalBytes = update?.sizeBytes ?: 0L,
                             downloadedAppUpdate = null,
+                            appUpdateDownloadError = null,
                             message = if (update == null && !silent) "当前已是最新版本" else it.message,
                         )
                     }
@@ -604,7 +699,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     fun dismissAppUpdate() {
         _state.update {
             if (it.availableAppUpdate?.mandatory == true || it.isDownloadingAppUpdate) it
-            else it.copy(availableAppUpdate = null, downloadedAppUpdate = null)
+            else it.copy(availableAppUpdate = null, appUpdateRequestedManually = false, downloadedAppUpdate = null, appUpdateDownloadError = null)
         }
     }
 
@@ -619,6 +714,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                     appUpdateDownloadedBytes = 0L,
                     appUpdateTotalBytes = update.sizeBytes ?: 0L,
                     downloadedAppUpdate = null,
+                    appUpdateDownloadError = null,
                     message = null,
                 )
             }
@@ -646,7 +742,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                     it.copy(
                         isDownloadingAppUpdate = false,
                         downloadedAppUpdate = null,
-                        message = readableError(error),
+                        appUpdateDownloadError = readableError(error),
                     )
                 }
             }
@@ -908,6 +1004,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     }
 
     private fun applyScoreSnapshot(rawSnapshot: B30Snapshot, leaderboard: LeaderboardSnapshot? = null) {
+        cancelLeaderboardPage()
         val snapshot = repository.sanitizeSnapshot(rawSnapshot)
         val newlyUnknownSongIds = repository.newlyUnknownSongIds(snapshot.unknownSongIds)
         val hasUnknownTracks = repository.unknownTrackIds.isNotEmpty()
@@ -981,6 +1078,24 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             } finally { _state.update { it.copy(checkinLoading = false) } }
         }
     }
+    private var checkinTimeRanksJob: Job? = null
+    fun loadCheckinTimeRanks() {
+        checkinTimeRanksJob?.cancel()
+        _state.update { it.copy(checkinTimeRanksLoading = true, checkinTimeRanksError = null) }
+        checkinTimeRanksJob = viewModelScope.launch {
+            try {
+                val leaderboard = repository.checkinTimeLeaderboard()
+                _state.update { it.copy(checkinTimeLeaderboard = leaderboard) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(checkinTimeRanksError = readableError(e)) }
+            } finally {
+                if (isActive) _state.update { it.copy(checkinTimeRanksLoading = false) }
+            }
+        }
+    }
+
     fun loadCheckinRanks() {
         viewModelScope.launch {
             runCatching { repository.checkinLeaderboard() }
@@ -1101,7 +1216,35 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         }
     }
 
+    private fun cancelLeaderboardPage() {
+        leaderboardPageJob?.cancel()
+        leaderboardPageJob = null
+        _state.update { it.copy(isLeaderboardPageLoading = false, leaderboardPageError = null) }
+    }
+
+    fun loadNextLeaderboardPage() {
+        val current = _state.value
+        val board = current.leaderboard ?: return
+        if (current.page != AppPage.LEADERBOARD || !current.isLoggedIn || !board.hasMore ||
+            current.isLeaderboardLoading || leaderboardPageJob?.isActive == true
+        ) return
+        leaderboardPageJob = viewModelScope.launch {
+            _state.update { it.copy(isLeaderboardPageLoading = true, leaderboardPageError = null) }
+            try {
+                val next = repository.fetchNextLeaderboardPage(board)
+                _state.update { if (it.leaderboard === board) it.copy(leaderboard = next) else it }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update { if (it.leaderboard === board) it.copy(leaderboardPageError = readableError(error)) else it }
+            } finally {
+                if (isActive) _state.update { it.copy(isLeaderboardPageLoading = false) }
+            }
+        }
+    }
+
     private suspend fun loadLeaderboard(snapshot: B30Snapshot? = null) {
+        cancelLeaderboardPage()
         _state.update { it.copy(isLeaderboardLoading = true, message = null) }
         try {
             val leaderboard = repository.fetchLeaderboard(snapshot)
@@ -1746,6 +1889,8 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     }
 
     fun logout() {
+        sponsorSettingsJob?.cancel()
+        cancelLeaderboardPage()
         musicGames.closeSession()
         rksHistoryJob?.cancel()
         repository.setTimeRewindMode(false)
@@ -1755,6 +1900,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         moderationStatusJob = null
         rksGuessLeaderboardJob?.cancel()
         checkinJob?.cancel()
+        checkinTimeRanksJob?.cancel()
         qrJob?.cancel()
         announcementHistoryJob?.cancel()
         firstLoginImageJob?.cancel()
@@ -1766,6 +1912,8 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true) }
             repository.logout()
+            val current = _state.value
+            startupPromptShownThisVisit = false
             _state.value = AppUiState(
                 isDarkTheme = repository.isDarkTheme,
                 autoRefreshOnLaunch = repository.autoRefreshOnLaunch,
@@ -1779,6 +1927,8 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                 showNavigationGuide = repository.shouldShowNavigationGuide,
                 showRksTrendGuide = repository.shouldShowRksTrendGuide,
                 showExperienceSurveyPrompt = repository.shouldShowExperienceSurveyPrompt,
+                startupAnnouncementChecked = current.startupAnnouncementChecked,
+                announcement = current.announcement,
                 showImagePagerGuide = repository.shouldShowImagePagerGuide,
                 showSuggestionSwipeGuide = repository.shouldShowSuggestionSwipeGuide,
                 constantTableEntries = repository.constantTableEntries(),
@@ -1790,6 +1940,18 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     private fun readableError(error: Throwable): String =
         error.message?.takeIf { it.isNotBlank() } ?: "操作失败，请稍后重试"
 }
+
+internal fun AppUiState.canShowHomePrompts(): Boolean =
+    isLoggedIn && loginProgress == LoginProgress.Idle && !isLoading && !isOffline &&
+        page == AppPage.HOME && moderationStatus?.accountSuspended != true &&
+        startupAnnouncementChecked && !isCheckingAppUpdate && availableAppUpdate == null &&
+        !showTimeRewindReminder && !timeRewindMode &&
+        !timeRewindConfirmation && timeRewindStartedAt == null
+
+internal fun AppUiState.canScheduleStartupPrompt(): Boolean =
+    canShowHomePrompts() &&
+        (announcement != null || (!showNavigationGuide && unknownTrackNoticeIds.isEmpty() &&
+            (showExperienceSurveyPrompt || !startupSaveRefreshPending)))
 
 class AppViewModelFactory(private val repository: AppRepository) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")

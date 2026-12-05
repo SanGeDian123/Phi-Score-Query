@@ -86,7 +86,7 @@ class MusicGamesUiTest {
         return MusicGameUiState(game, artwork = file.readBytes())
     }
     private fun render(kind: String, ui: MusicGameUiState, dark: Boolean = false,
-        onAction: (String,String,Int?) -> Unit = {_,_,_->}, onCreate: (String,String,Int,Int) -> Unit = {_,_,_,_->}) {
+        onAction: (String,String,Int?) -> Unit = {_,_,_->}, onCreate: (String,String,Int,Int,List<String>) -> Unit = {_,_,_,_,_->}) {
         compose.setContent { PhigrosScoreTheme(dark) { Surface(Modifier.fillMaxSize(), color = AppBackground) {
             MusicGameContent(kind, ui, onAction = onAction, onCreate = onCreate)
         } } }
@@ -107,9 +107,60 @@ class MusicGamesUiTest {
         }
         output.mkdirs(); output.resolve(name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
     }
+
+    @Test fun guessRangeCombinesChaptersAndCollections() {
+        var selected: List<String>? = null
+        render("guess", MusicGameUiState(scopes = listOf(
+            MusicGameScope("Chapter 5", true, 7), MusicGameScope("HyuN", false, 3),
+        )), onCreate = { _, _, _, _, scopes -> selected = scopes })
+        compose.onNodeWithText("限定范围").performScrollTo().performClick()
+        compose.onNodeWithText("HyuN").performClick()
+        compose.onNodeWithText("至少 5 首").assertIsNotEnabled()
+        compose.onNodeWithText("第 5 章").performClick()
+        compose.onNodeWithText("应用").performClick()
+        compose.onNodeWithText("已选 2 项").assertIsDisplayed()
+        compose.onNodeWithText("开始单人游戏").performScrollTo().performClick()
+        assertEquals(setOf("Chapter 5", "HyuN"), selected?.toSet())
+    }
+
+    @Test fun savedLetterCountIsRestoredAfterReentering() {
+        var defaultCount by mutableIntStateOf(10)
+        var visible by mutableStateOf(true)
+        compose.setContent {
+            PhigrosScoreTheme(false) {
+                if (visible) MusicGameContent("letter", MusicGameUiState(defaultLetterCount = defaultCount),
+                    onSetDefaultLetterCount = { defaultCount = it })
+            }
+        }
+        compose.onNodeWithContentDescription("默认曲目数量").performClick()
+        compose.onNodeWithText("13").performScrollTo().performClick()
+        compose.onNodeWithText("保存").performClick()
+        compose.onNode(hasSetTextAction() and hasText("选曲数量（1–20）")).assertTextContains("13")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetText) {
+                assertTrue(it(androidx.compose.ui.text.AnnotatedString("3")))
+            }
+        compose.runOnIdle { visible = false }
+        compose.waitForIdle()
+        compose.runOnIdle { visible = true }
+        compose.onNode(hasSetTextAction() and hasText("选曲数量（1–20）")).assertTextContains("13")
+    }
+
+    @Test fun finishedRoomOffersOneTapRematchToHost() {
+        var replayed = false
+        compose.setContent {
+            PhigrosScoreTheme(false) {
+                MusicGameContent("letter", MusicGameUiState(letter().copy(
+                    mode = "room", phase = "finished", isHost = true, rematchEnabled = true,
+                )), onReplay = { replayed = true })
+            }
+        }
+        compose.onNodeWithText("开始下一局").assertIsEnabled().performClick()
+        compose.onNodeWithText("退出房间").assertIsDisplayed()
+        assertTrue(replayed)
+    }
     @Test fun entryOffersDirectTwoPlayerMatchingWithoutRoomFields() {
         var created = ""
-        render("letter", MusicGameUiState(), onCreate = { k,m,_,_ -> created = "$k/$m" })
+        render("letter", MusicGameUiState(), onCreate = { k,m,_,_,_ -> created = "$k/$m" })
         compose.onNodeWithText("开字母 – 玩法说明[单人模式]").assertIsDisplayed()
         save("01-letter-entry.png")
         compose.onNodeWithText("开始单人游戏").performClick(); assertEquals("letter/single", created)
@@ -140,7 +191,40 @@ class MusicGamesUiTest {
         compose.onNodeWithText("开始游戏").assertDoesNotExist()
         compose.mainClock.advanceTimeBy(350)
         save("04-match-waiting.png")
-        compose.onNodeWithText("取消匹配").performClick(); assertTrue(cancelled)
+        compose.onNodeWithText("取消匹配").performClick()
+        assertFalse(cancelled)
+        compose.onNodeWithText("结束匹配").performClick(); assertTrue(cancelled)
+    }
+    @Test fun returningFromEitherGameConfirmsBeforeLeaving() {
+        var kind by mutableStateOf("letter")
+        var leaveCount = 0
+        var backCount = 0
+        compose.setContent {
+            PhigrosScoreTheme(false) {
+                key(kind) {
+                    MusicGameContent(kind, MusicGameUiState(letter().copy(kind = kind, mode = "single", puzzles = emptyList())),
+                        onLeave = { leaveCount++ }, onBack = { backCount++ })
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("退出对局？").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        assertEquals(0, leaveCount)
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("退出对局").performClick()
+        assertEquals(1, leaveCount)
+
+        compose.runOnIdle { kind = "guess" }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("退出对局").performClick()
+        assertEquals(2, leaveCount)
+        assertEquals(0, backCount)
+    }
+    @Test fun answerRemainsEditableWhileSubmissionIsPending() {
+        render("guess", guess().copy(busy = true))
+        compose.onNodeWithContentDescription("曲名或别名").assertIsEnabled().performTextInput("Reimei")
+        compose.onNodeWithText("猜曲").assertIsNotEnabled()
     }
     @Test fun guessEarlyStage() { render("guess", guess()); compose.onNodeWithText("线索 1").assertDoesNotExist(); save("05-guess-early.png") }
     @Test fun guessLateStageDark() { render("guess", guess(stage = 7), dark = true); save("06-guess-late-dark.png") }
@@ -207,7 +291,7 @@ class MusicGamesUiTest {
     }
     @Test fun soloCountAndCustomRoomControlsAreUsable() {
         var selected=0
-        render("letter",MusicGameUiState(),onCreate={_,_,count,_->selected=count})
+        render("letter",MusicGameUiState(),onCreate={_,_,count,_,_->selected=count})
         compose.onNodeWithText("选曲数量（1–20）").performTextReplacement("5")
         compose.onNodeWithText("开始单人游戏").performClick();assertEquals(5,selected)
         compose.onNodeWithText("自定义房间").performClick()

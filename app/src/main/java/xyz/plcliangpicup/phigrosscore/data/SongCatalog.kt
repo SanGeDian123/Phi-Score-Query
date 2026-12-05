@@ -19,6 +19,10 @@ class SongCatalog(context: Context) {
             lines.drop(1).mapNotNull(::parseSongDetailCsvLine).associateBy(SongDetail::id)
         }
 
+    private val releases = context.assets.open("song_release_versions.csv")
+        .bufferedReader(Charsets.UTF_8)
+        .useLines { lines -> lines.drop(1).mapNotNull(::parseSongReleaseCsvLine).toMap() }
+
     private val bundledSongs: Map<String, SongInfo> = context.assets.open("song_info.csv")
         .bufferedReader(Charsets.UTF_8)
         .useLines { lines ->
@@ -27,6 +31,7 @@ class SongCatalog(context: Context) {
                     val detail = details[song.id]
                     song.copy(
                         chapter = detail?.chapter.orEmpty(),
+                        release = releases[song.id],
                         charts = listOf("EZ", "HD", "IN", "AT").mapNotNull { difficulty ->
                             val chartConstant = song.chartConstants[difficulty]
                             val charter = detail?.charters?.get(difficulty).orEmpty()
@@ -66,6 +71,9 @@ class SongCatalog(context: Context) {
 
     fun constantTableEntries(): List<ConstantTableEntry> =
         buildConstantTableEntries(snapshot.songs.values.filter { isVisible(it.id) }.map(::viewed))
+
+    internal fun bpCatalog(): List<BpChart> =
+        buildConstantTableEntries(snapshot.songs.values.filter { isVisible(it.id) }).mapNotNull(ConstantTableEntry::bpChart)
 
     fun applyRemoteCatalog(catalog: RemoteSongCatalog) {
         if (catalog.version.isBlank() || catalog.items.isEmpty()) return
@@ -134,6 +142,7 @@ internal fun mergeRemoteSong(remote: RemoteSongInfo, bundled: SongInfo?): SongIn
         illustrator = remote.illustrator.ifBlank { bundled?.illustrator.orEmpty() },
         chartConstants = constants,
         chapter = bundled?.chapter.orEmpty(),
+        release = bundled?.release,
         charts = listOf("EZ", "HD", "IN", "AT").mapNotNull { difficulty ->
             val bundledChart = bundled?.charts?.firstOrNull {
                 it.difficulty.equals(difficulty, ignoreCase = true)
@@ -200,6 +209,16 @@ private fun parseSongDetailCsvLine(line: String): SongDetail? {
             columns.getOrNull(index + 6)?.toIntOrNull()?.let { difficulty to it }
         }.toMap(),
     )
+}
+
+private fun parseSongReleaseCsvLine(line: String): Pair<String, SongReleaseInfo>? {
+    val columns = parseCsvLine(line)
+    val id = columns.first().takeIf(String::isNotBlank) ?: return null
+    val version = columns.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
+    val addedCharts = listOf("EZ", "HD", "IN", "AT", "Legacy").mapIndexedNotNull { index, difficulty ->
+        columns.getOrNull(index + 2)?.takeIf(String::isNotBlank)?.let { difficulty to it }
+    }.toMap()
+    return id to SongReleaseInfo(version, addedCharts)
 }
 
 internal fun parseSongInfoCsvLine(line: String): SongInfo? {

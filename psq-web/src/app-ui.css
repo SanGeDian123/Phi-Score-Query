@@ -434,3 +434,8 @@ p { line-height: 1.5; }
   .leaderboard-page .rank-number { width: 48px; font-size: 13px; }
   .current-player-score span { font-size: 10px; }
 }
+
+.song-filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; }
+
+.custom-fc { display: flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; padding-inline: 2px 8px; }
+.custom-fc input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }

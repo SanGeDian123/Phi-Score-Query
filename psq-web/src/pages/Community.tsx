@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { SponsorNickname } from '../Support';
 import { Bell, ChevronRight, ImagePlus, MessageSquare, Plus, RefreshCw, Send, Shuffle, Trash2, Upload, X } from 'lucide-react';
 import { api, mediaUrl } from '../api';
 import { Avatar, Confirm, Empty, ImageViewer, Loading, Modal, PageHeader, Switch, Tabs, useBlobUrl } from '../components';
@@ -22,7 +23,7 @@ export function Attachments({ files, setFiles, max = 3, maxMB = 1 }: { files: Fi
   return <div className="stack"><div className="section-heading"><strong className="small">图片</strong><span className="muted tiny">{files.length}/{max}</span></div><div className="attachments">{files.map((f, i) => <Attachment key={f.name + i} file={f} onRemove={() => setFiles(files.filter((_, j) => j !== i))} />)}{files.length < max && <label className="upload-button"><ImagePlus size={22} /><span>添加图片</span><input type="file" accept="image/png,image/jpeg,image/webp" multiple={max > 1} onChange={e => select(e.currentTarget)} /></label>}</div><p className="muted tiny">支持 JPG、PNG、WebP，每张不超过 {maxMB} MB。</p></div>;
 }
 function Author({ author }: { author: any }) {
-  return <div className="post-author"><Avatar avatar={author.avatar} name={author.nickname} className="small-avatar" /><div><strong>{author.nickname}</strong><p>{!!author.challengeModeRank && <span className="accent">课题 {challengeLabel(author.challengeModeRank)}</span>}<span className="muted">{fmt(author.rks)} RKS</span></p></div></div>;
+  return <div className="post-author"><Avatar avatar={author.avatar} name={author.nickname} className="small-avatar" /><div><strong><SponsorNickname name={author.nickname} sponsorHighlight={author.sponsorHighlight} /></strong><p>{!!author.challengeModeRank && <span className="accent">课题 {challengeLabel(author.challengeModeRank)}</span>}<span className="muted">{fmt(author.rks)} RKS</span></p></div></div>;
 }
 function SuggestionPostImage({ url, alt, onView }: { url: string; alt: string; onView: () => void }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');

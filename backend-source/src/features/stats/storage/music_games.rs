@@ -45,7 +45,7 @@ impl StatsStorage {
         };
         let order = if timed { "ASC" } else { "DESC" };
         let sql = format!(
-            "SELECT w.user_hash,{aggregate} value, CASE WHEN p.is_public=1 THEN COALESCE(NULLIF(p.nickname,''),NULLIF(p.alias,''),'Phigros Player') ELSE '匿名玩家' END nickname FROM music_game_wins w LEFT JOIN user_profile p ON p.user_hash=w.user_hash LEFT JOIN leaderboard_rks l ON l.user_hash=w.user_hash WHERE w.kind=? {filter} AND COALESCE(l.is_hidden,0)=0 AND NOT EXISTS(SELECT 1 FROM publicly_restricted_users b WHERE b.user_hash=w.user_hash) GROUP BY w.user_hash ORDER BY value {order},w.user_hash ASC LIMIT 100"
+            "SELECT w.user_hash,{aggregate} value, CASE WHEN p.is_public=1 THEN COALESCE(NULLIF(p.nickname,''),NULLIF(p.alias,''),'Phigros Player') ELSE '匿名玩家' END nickname,COALESCE(p.is_public=1 AND p.is_sponsor=1 AND p.show_gold_nickname=1,0) AS sponsor_highlight FROM music_game_wins w LEFT JOIN user_profile p ON p.user_hash=w.user_hash LEFT JOIN leaderboard_rks l ON l.user_hash=w.user_hash WHERE w.kind=? {filter} AND COALESCE(l.is_hidden,0)=0 AND NOT EXISTS(SELECT 1 FROM publicly_restricted_users b WHERE b.user_hash=w.user_hash) GROUP BY w.user_hash ORDER BY value {order},w.user_hash ASC LIMIT 100"
         );
         let mut query = sqlx::query(&sql).bind(kind);
         if timed {
@@ -64,7 +64,7 @@ impl StatsStorage {
             .fetch_one(&self.pool)
             .await
             .map_err(error)?;
-        let items:Vec<_>=rows.iter().enumerate().map(|(i,r)|serde_json::json!({"rank":i+1,"nickname":r.get::<String,_>("nickname"),"value":r.get::<i64,_>("value"),"isMe":r.get::<String,_>("user_hash")==user})).collect();
+        let items:Vec<_>=rows.iter().enumerate().map(|(i,r)|serde_json::json!({"rank":i+1,"nickname":r.get::<String,_>("nickname"),"value":r.get::<i64,_>("value"),"sponsorHighlight":r.get::<bool,_>("sponsor_highlight"),"isMe":r.get::<String,_>("user_hash")==user})).collect();
         Ok(
             serde_json::json!({"kind":kind,"board":board,"songCount":count,"items":items,"myValue":my_value}),
         )

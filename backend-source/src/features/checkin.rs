@@ -26,9 +26,29 @@ pub struct CheckinRecord {
 pub struct CheckinStatus {
     pub server_date: String, pub month: String, pub total_coin: i64, pub total_days: i64,
     pub today: Option<CheckinRecord>, pub dates: Vec<String>,
+    pub daily_order: Option<i64>,
 }
 #[derive(Deserialize)]
 pub struct MonthQuery { pub month: Option<String> }
+#[derive(Deserialize)]
+pub struct LeaderboardQuery { pub sort: Option<String> }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckinTimeRank {
+    pub rank: i64,
+    pub nickname: String,
+    pub checked_in_at: i64,
+    pub sponsor_highlight: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckinTimeLeaderboard {
+    pub server_date: String,
+    pub items: Vec<CheckinTimeRank>,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new().route("/checkin", get(status).post(checkin))
         .route("/checkin/leaderboard", get(leaderboard))
@@ -53,18 +73,31 @@ async fn status(State(state): State<AppState>, Extension(bearer): Extension<Bear
     Ok(Json(hide_unknown_checkin_chart(storage.checkin_status(user(&bearer)?, &date, &month).await?, &state)))
 }
 async fn checkin(State(state): State<AppState>, Extension(bearer): Extension<BearerAuthState>) -> Result<Json<CheckinStatus>, AppError> {
-    let id = user(&bearer)?; let date = today();
+    let id = user(&bearer)?;
     let storage = state.stats_storage.as_ref().ok_or_else(|| AppError::Internal("签到存储不可用".into()))?;
-    let existing = storage.checkin_status(id, &date, &date[..7]).await?;
-    if existing.today.is_some() { return Ok(Json(hide_unknown_checkin_chart(existing, &state))); }
-    // Recommendation failure must never prevent receiving the daily reward.
-    let started = std::time::Instant::now();
-    let chart = tokio::time::timeout(std::time::Duration::from_secs(8), recommendation(&state, &bearer)).await.ok().and_then(Result::ok).flatten();
-    tracing::info!(target: "phi_backend::checkin::performance", recommendation_ms = started.elapsed().as_millis(), has_chart = chart.is_some(), "checkin recommendation ready");
-    let date = today(); // A save download may have crossed midnight.
-    let record = CheckinRecord { date: date.clone(), coin: rand::thread_rng().gen_range(15..=50), luck: rand::thread_rng().gen_range(0..=100), quote_index: rand::thread_rng().gen_range(0..CHECKIN_QUOTE_COUNT), chart };
-    storage.insert_checkin(id, &record).await?;
-    Ok(Json(hide_unknown_checkin_chart(storage.checkin_status(id, &date, &date[..7]).await?, &state)))
+    let now = Utc::now();
+    let date = now.with_timezone(&chrono_tz::Asia::Shanghai).format("%Y-%m-%d").to_string();
+    let month = &date[..7];
+    let mut record = CheckinRecord {
+        date: date.clone(),
+        coin: rand::thread_rng().gen_range(15..=50),
+        luck: rand::thread_rng().gen_range(0..=100),
+        quote_index: rand::thread_rng().gen_range(0..CHECKIN_QUOTE_COUNT),
+        chart: None,
+    };
+    // Record the signup before fetching a save, so recommendation latency cannot change its order.
+    if storage.insert_checkin(id, &record, now.timestamp()).await? {
+        let started = std::time::Instant::now();
+        record.chart = tokio::time::timeout(std::time::Duration::from_secs(8), recommendation(&state, &bearer))
+            .await.ok().and_then(Result::ok).flatten();
+        tracing::info!(target: "phi_backend::checkin::performance", recommendation_ms = started.elapsed().as_millis(), has_chart = record.chart.is_some(), "checkin recommendation ready");
+        if record.chart.is_some() {
+            if let Err(error) = storage.update_checkin_chart(id, &record).await {
+                tracing::warn!(%error, "could not store checkin recommendation");
+            }
+        }
+    }
+    Ok(Json(hide_unknown_checkin_chart(storage.checkin_status(id, &date, month).await?, &state)))
 }
 async fn recommendation(state: &AppState, bearer: &BearerAuthState) -> Result<Option<CheckinChart>, AppError> {
     let parsed = crate::features::save::handler::load_parsed_save_for_checkin(state, bearer, "cn").await?;
@@ -100,8 +133,13 @@ fn hide_unknown_checkin_chart(mut status: CheckinStatus, state: &AppState) -> Ch
     }
     status
 }
-async fn leaderboard(State(state): State<AppState>, Extension(bearer): Extension<BearerAuthState>) -> Result<Json<serde_json::Value>, AppError> {
+async fn leaderboard(State(state): State<AppState>, Extension(bearer): Extension<BearerAuthState>, Query(query): Query<LeaderboardQuery>) -> Result<Json<serde_json::Value>, AppError> {
     user(&bearer)?;
     let storage = state.stats_storage.as_ref().ok_or_else(|| AppError::Internal("签到存储不可用".into()))?;
+    if query.sort.as_deref() == Some("time") {
+        let date = today();
+        let items = storage.checkin_time_leaderboard(&date).await?;
+        return Ok(Json(serde_json::json!(CheckinTimeLeaderboard { server_date: date, items })));
+    }
     Ok(Json(storage.checkin_leaderboard().await?))
 }

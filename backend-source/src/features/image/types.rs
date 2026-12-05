@@ -171,6 +171,9 @@ pub struct UserScoreItem {
     /// 分数（可选）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<u32>,
+    /// 全连状态。省略时，自定义 B30 可从同一份存档的对应成绩恢复。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_full_combo: Option<bool>,
 }
 
 /// OpenAPI 文档用：二进制图片响应体。

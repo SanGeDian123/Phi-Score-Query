@@ -97,7 +97,8 @@ impl StatsStorage {
         alias: &str,
     ) -> Result<Option<SqliteRow>, AppError> {
         sqlx::query(
-            "SELECT up.user_hash, up.is_public, up.show_rks_composition, up.show_best_top3, up.show_ap_top3, lr.total_rks, lr.updated_at
+            "SELECT up.user_hash, up.is_public, up.show_rks_composition, up.show_best_top3, up.show_ap_top3, lr.total_rks, lr.updated_at,
+                up.is_sponsor=1 AND up.show_gold_nickname=1 AS sponsor_highlight
              FROM user_profile up LEFT JOIN leaderboard_rks lr ON lr.user_hash=up.user_hash
              WHERE up.alias = ? AND NOT EXISTS (
                SELECT 1 FROM publicly_restricted_users blocked WHERE blocked.user_hash=up.user_hash

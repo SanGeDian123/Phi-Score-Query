@@ -186,6 +186,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn chart_avg_acc_uses_current_samples_from_the_requested_rks_band() {
+        let path = std::env::temp_dir().join(format!("phi-avg-acc-{}.db", uuid::Uuid::new_v4()));
+        let storage = StatsStorage::connect_sqlite(path.to_str().unwrap(), false).await.unwrap();
+        // Older installations have no ACC column. The migration preserves their samples.
+        sqlx::query(
+            "CREATE TABLE chart_achievement_samples (
+               user_hash TEXT, song_id TEXT, difficulty TEXT, score INTEGER,
+               is_full_combo INTEGER, updated_at TEXT, PRIMARY KEY(user_hash,song_id,difficulty)
+             )",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        let timestamp = "2026-11-21T12:00:00Z";
+        sqlx::query("INSERT INTO chart_achievement_samples VALUES ('old','song','IN',995000,0,?)")
+            .bind(timestamp)
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        storage.init_schema().await.unwrap();
+        storage.init_schema().await.unwrap();
+        for (user, rks, hidden, acc) in [
+            ("a", 16.0, false, Some(99.0)),
+            ("b", 16.02, false, Some(99.25)),
+            ("c", 16.04, false, Some(100.0)),
+            ("upper-edge", 16.1, false, Some(90.0)),
+            ("hidden", 16.03, true, Some(90.0)),
+            ("old", 16.04, false, None),
+        ] {
+            storage.upsert_leaderboard_rks(user, rks, None, 0.0, hidden, timestamp).await.unwrap();
+            if let Some(acc) = acc {
+                storage.upsert_chart_achievement_samples(user, &[ChartAchievementSample {
+                    song_id: "song".into(),
+                    difficulty: "IN".into(),
+                    score: 995_000,
+                    is_full_combo: false,
+                    acc,
+                }], timestamp).await.unwrap();
+            }
+        }
+        let song_ids = HashSet::from(["song"]);
+        let averages = storage.chart_avg_acc_by_rks(&song_ids, 16.0, 16.1).await.unwrap();
+        assert!((averages["song"]["IN"] - 99.4166666667).abs() < 1e-9);
+        storage.upsert_leaderboard_rks("a", 16.0, None, 0.0, false, "2026-11-21T12:01:00Z")
+            .await.unwrap();
+        assert!(storage.chart_avg_acc_by_rks(&song_ids, 16.0, 16.1).await.unwrap().is_empty());
+        storage.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn achievement_counts_are_exclusive_and_upsert_per_user() {
         let path =
             std::env::temp_dir().join(format!("phi-achievement-{}.db", uuid::Uuid::new_v4()));
@@ -210,7 +261,7 @@ mod tests {
                         difficulty: "AT".into(),
                         score,
                         is_full_combo: fc,
-                        acc: 95.0,
+                        acc: 99.0,
                     }],
                     "2026-08-12T00:00:00Z",
                 )

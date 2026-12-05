@@ -16,7 +16,7 @@ internal class GuessArtworkSession {
     suspend fun render(game:MusicGameStatus,fetch:suspend()->ByteArray):Bitmap=lock.withLock {
         val descriptor=checkNotNull(game.artworkSource)
         check(descriptor.round==game.round){"曲绘轮次已变化"}
-        val requested="${game.gameId}/${game.round}"
+        val requested="${game.matchKey}/${game.round}"
         var original=source.takeIf {key==requested}
         if(original==null) {
             val bytes=fetch()

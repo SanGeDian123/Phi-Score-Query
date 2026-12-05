@@ -7,6 +7,8 @@ pub struct SuggestionAuthor {
     pub avatar: Option<String>,
     pub challenge_mode_rank: Option<i64>,
     pub rks: f64,
+    #[serde(default)]
+    pub sponsor_highlight: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]

@@ -8,6 +8,7 @@ data class SuggestionAuthor(
     val avatar: String? = null,
     val challengeModeRank: Int? = null,
     val rks: Double = 0.0,
+    val sponsorHighlight: Boolean = false,
 )
 
 @Serializable

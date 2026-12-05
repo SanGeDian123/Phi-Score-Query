@@ -19,6 +19,7 @@ fn room(kind: &str) -> Room {
                 score: 0,
                 active: true,
                 last_action: 0,
+                supports_rematch: false,
             },
             Player {
                 id: "b".into(),
@@ -27,6 +28,7 @@ fn room(kind: &str) -> Room {
                 score: 0,
                 active: true,
                 last_action: 0,
+                supports_rematch: false,
             },
         ],
         puzzles: (0..count)
@@ -46,6 +48,7 @@ fn room(kind: &str) -> Room {
                 aliases: vec![format!("别名{i}")],
                 artwork: None,
                 solved_by: None,
+                initials: Vec::new(),
             })
             .collect(),
         opened: HashSet::new(),
@@ -60,6 +63,10 @@ fn room(kind: &str) -> Room {
         ready: HashSet::new(),
         artwork_ready: HashSet::new(),
         final_result: None,
+        scopes: Vec::new(),
+        rematch_enabled: false,
+        match_number: 1,
+        result_id: "room".into(),
     }
 }
 fn begin_ready(r: &mut Room, time: i64) {
@@ -75,7 +82,86 @@ fn cmd(action: &str, text: &str, slot: Option<usize>) -> Action {
         action: action.into(),
         text: text.into(),
         slot,
+        expected_round: None,
+        expected_match: None,
+        song_count: None,
     }
+}
+#[test]
+fn delayed_guess_actions_never_apply_to_a_new_round() {
+    let mut r = room("guess");
+    begin_ready(&mut r, 1000);
+    let mut answer = cmd("answer", "Reimei", None);
+    answer.expected_round = Some(1);
+    apply(&mut r, "a", &answer, 2000).unwrap();
+    let revision = r.revision;
+    assert_eq!(apply(&mut r, "b", &answer, 2001).unwrap().as_deref(), Some("本轮已结束"));
+    assert_eq!(r.revision, revision);
+    assert_eq!(r.players.iter().map(|p| p.score).sum::<u32>(), 100);
+    let mut next = cmd("next", "", None);
+    next.expected_round = Some(1);
+    apply(&mut r, "a", &next, 3000).unwrap();
+    apply(&mut r, "b", &next, 3001).unwrap();
+    assert_eq!(r.round, 2);
+    apply(&mut r, "b", &next, 3002).unwrap();
+    assert!(r.ready.is_empty());
+    begin_ready(&mut r, 4000);
+    assert_eq!(apply(&mut r, "b", &answer, 5000).unwrap().as_deref(), Some("轮次已更新"));
+    assert!(r.puzzles[1].solved_by.is_none());
+    assert_eq!(r.players[1].score, 0);
+}
+
+#[tokio::test]
+async fn eight_simultaneous_guess_answers_return_one_winner_and_current_state() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    let (app, root) = test_app();
+    let mut r = room("guess");
+    r.id = Uuid::new_v4().to_string();
+    r.mode = "room".into();
+    for i in 2..8 {
+        let mut player = r.players[0].clone();
+        player.id = format!("player-{i}");
+        r.players.push(player);
+    }
+    begin_ready(&mut r, now());
+    let id = r.id.clone();
+    let users: Vec<_> = r.players.iter().map(|p| p.id.clone()).collect();
+    ROOMS.lock().await.insert(id.clone(), r);
+    let path = format!("/games/music/{id}/action");
+    for round in [1, 5] {
+        if round == 5 {
+            let mut rooms = ROOMS.lock().await;
+            let room = rooms.get_mut(&id).unwrap();
+            room.round = 5;
+            for player in &mut room.players { player.last_action = 0; }
+            begin_ready(room, now());
+        }
+        let replies = futures_util::future::join_all(users.iter().map(|uid| {
+            call(&app, Some(uid), "POST", &path, json!({"action":"answer","text":"Reimei","expectedRound":round}))
+        })).await;
+        assert!(replies.iter().all(|reply| reply.0 == StatusCode::OK));
+        assert_eq!(replies.iter().filter(|(_, body)| body["feedback"].as_str().is_some_and(|text| text.starts_with("答对了"))).count(), 1);
+        for (_, body) in replies {
+            assert_eq!(body["phase"], if round == 5 { "finished" } else { "round_result" });
+            let total: u64 = body["players"].as_array().unwrap().iter().map(|p| p["score"].as_u64().unwrap()).sum();
+            assert_eq!(total, if round == 5 { 200 } else { 100 });
+        }
+    }
+    ROOMS.lock().await.remove(&id);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn simultaneous_legacy_artwork_requests_share_generation_and_cache() {
+    let path = std::env::temp_dir().join(format!("guess-clue-{}.png", Uuid::new_v4()));
+    image::RgbImage::from_pixel(320, 180, image::Rgb([90, 120, 180])).save(&path).unwrap();
+    let results = futures_util::future::join_all((0..8).map(|_| prepared_clue(path.clone(), 0, (0.2, 0.8), false))).await;
+    let first = results[0].as_ref().unwrap();
+    assert!(results.iter().all(|result| result.as_ref().is_ok_and(|bytes| bytes.as_ptr() == first.as_ptr())));
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(&prepared_clue(path.clone(), 0, (0.2, 0.8), false).await.unwrap(), first);
+    assert!(prepared_clue(path, 1, (0.2, 0.8), false).await.is_err());
 }
 #[test]
 fn waiting_hides_questions_and_membership_is_required() {
@@ -99,6 +185,30 @@ fn unicode_and_case_reveal_shared_board_without_awarding_points() {
     assert!(view(&r, "a", 3000, None).puzzles[0].masked.contains('星'));
     assert_eq!(r.players[0].score, 0);
     assert!(apply(&mut r, "a", &cmd("reveal", "e", None), 4000).is_err());
+}
+
+#[test]
+fn roman_and_pinyin_initials_reveal_the_original_characters_except_cai_and_guang() {
+    let mut r = room("letter");
+    for (puzzle, name) in r.puzzles.iter_mut().zip(["重生", "雪降り、メリクリ", "彩", "光", "もぺもぺ", "シティ"]) {
+        Arc::make_mut(&mut puzzle.song).name = name.into();
+        puzzle.initials = initials::initials(&puzzle.song);
+    }
+    begin(&mut r, 1000);
+    for (index, key) in ["Ｃ", "Y", "P", "G", "H", "S", "T"].into_iter().enumerate() {
+        apply(&mut r, "a", &cmd("reveal", key, None), 2000 + 1000 * index as i64).unwrap();
+    }
+    let v = view(&r, "b", 10000, None);
+    let masked: Vec<_> = v.puzzles.iter().take(6).map(|p| p.masked.as_str()).collect();
+    assert_eq!(masked, ["重生", "雪*******", "*", "*", "*ぺ*ぺ", "シティ"]);
+    assert_eq!(v.puzzles[0].answer.as_deref(), Some("重生"));
+    assert!(v.puzzles[5].answer.is_some());
+    assert_eq!(v.players[0].score, 0);
+    apply(&mut r, "b", &cmd("reveal", "彩", None), 10000).unwrap();
+    apply(&mut r, "b", &cmd("reveal", "光", None), 11000).unwrap();
+    let v = view(&r, "a", 11000, None);
+    assert_eq!(v.puzzles[2].answer.as_deref(), Some("彩"));
+    assert_eq!(v.puzzles[3].answer.as_deref(), Some("光"));
 }
 #[test]
 fn correct_alias_scores_once_and_wrong_answer_never_leaks_answer() {
@@ -260,6 +370,10 @@ fn revealing_a_whole_title_does_not_allow_free_points() {
 }
 
 fn test_app() -> (Router, PathBuf) {
+    test_app_with_scopes(&[])
+}
+
+fn test_app_with_scopes(scopes: &[&str]) -> (Router, PathBuf) {
     use crate::{
         features::auth::{client::TapTapClient, qrcode_service::QrCodeService},
         state::Reloadable,
@@ -270,11 +384,18 @@ fn test_app() -> (Router, PathBuf) {
     config.resources.base_path = root.to_string_lossy().into_owned();
     config.resources.illustration_folder = String::new();
     let mut catalog = SongCatalog::default();
-    for puzzle in room("letter").puzzles {
+    let mut songs: Vec<_> = room("letter").puzzles.into_iter().map(|puzzle| puzzle.song).collect();
+    for (&id, _) in SONG_SCOPES.iter().filter(|(_, scope)| scopes.contains(scope)) {
+        let mut song = (*songs[0]).clone();
+        song.id = id.into();
+        song.name = id.into();
+        songs.push(Arc::new(song));
+    }
+    for song in songs {
         image::RgbImage::from_pixel(16, 9, image::Rgb([100, 150, 200]))
-            .save(root.join("ill").join(format!("{}.png", puzzle.song.id)))
+            .save(root.join("ill").join(format!("{}.png", song.id)))
             .unwrap();
-        catalog.by_id.insert(puzzle.song.id.clone(), puzzle.song);
+        catalog.by_id.insert(song.id.clone(), song);
     }
     let state = AppState {
         chart_constants: Reloadable::new(HashMap::new()),
@@ -288,6 +409,94 @@ fn test_app() -> (Router, PathBuf) {
         song_image_cache: moka::future::Cache::new(16),
     };
     (router(&config).with_state(state), root)
+}
+
+#[tokio::test]
+async fn scoped_guess_draws_five_songs_and_matches_only_the_same_scope() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    let (app, root) = test_app_with_scopes(&["Chapter 5", "HyuN"]);
+    let prefix = Uuid::new_v4().to_string();
+    let a = format!("{prefix}-a");
+    let b = format!("{prefix}-b");
+    let c = format!("{prefix}-c");
+    let (status, options) = call(&app, Some(&a), "GET", "/games/music/scopes", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(options, json!([
+        {"id":"Chapter 5","isMain":true,"songCount":7},
+        {"id":"HyuN","isMain":false,"songCount":3}
+    ]));
+    let (status, _) = call(&app, Some(&a), "POST", "/games/music",
+        json!({"kind":"guess","mode":"single","scopes":["HyuN"]})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, scoped) = call(&app, Some(&a), "POST", "/games/music",
+        json!({"kind":"guess","mode":"public","scopes":["HyuN","Chapter 5"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(scoped["phase"], "waiting");
+    let (_, other) = call(&app, Some(&b), "POST", "/games/music",
+        json!({"kind":"guess","mode":"public","scopes":["Chapter 5"]})).await;
+    assert_eq!(other["phase"], "waiting");
+    let (_, paired) = call(&app, Some(&c), "POST", "/games/music",
+        json!({"kind":"guess","mode":"public","scopes":["Chapter 5","HyuN","Chapter 5"]})).await;
+    assert_eq!(paired["gameId"], scoped["gameId"]);
+    assert_eq!(paired["phase"], "playing");
+    let mut rooms = ROOMS.lock().await;
+    for (reply, allowed) in [(scoped, vec!["Chapter 5", "HyuN"]), (other, vec!["Chapter 5"])] {
+        let room = rooms.remove(reply["gameId"].as_str().unwrap()).unwrap();
+        assert_eq!(room.puzzles.len(), 5);
+        assert!(room.puzzles.iter().all(|p| allowed.contains(&SONG_SCOPES[p.song.id.as_str()])));
+    }
+    drop(rooms);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn room_rematch_retains_members_and_cannot_reuse_an_old_match_action() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    let (app, root) = test_app();
+    let prefix = Uuid::new_v4().to_string();
+    let host = format!("{prefix}-host");
+    let guest = format!("{prefix}-guest");
+    let (_, lobby) = call(&app, Some(&host), "POST", "/games/music",
+        json!({"kind":"letter","mode":"room","songCount":4,"rematchEnabled":true})).await;
+    let id = lobby["gameId"].as_str().unwrap();
+    let path = format!("/games/music/{id}");
+    let action_path = format!("{path}/action");
+    let code = lobby["roomCode"].as_str().unwrap();
+    let (status, _) = call(&app, Some(&guest), "POST", &format!("/games/music/join/{code}"),
+        json!({"rematchEnabled":true})).await;
+    assert_eq!(status, StatusCode::OK);
+    call(&app, Some(&host), "POST", &action_path, json!({"action":"start","expectedMatch":1})).await;
+    call(&app, Some(&guest), "POST", &action_path, json!({"action":"answer","text":"Reimei","slot":1,"expectedMatch":1})).await;
+    call(&app, Some(&host), "POST", &action_path, json!({"action":"end","expectedMatch":1})).await;
+    let restart = json!({"action":"rematch","expectedMatch":1,"songCount":7});
+    let (status, _) = call(&app, Some(&guest), "POST", &action_path, restart.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (first, second) = tokio::join!(
+        call(&app, Some(&host), "POST", &action_path, restart.clone()),
+        call(&app, Some(&host), "POST", &action_path, restart)
+    );
+    for (status, snapshot) in [first, second] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(snapshot["phase"], "playing");
+        assert_eq!(snapshot["matchNumber"], 2);
+        assert_eq!(snapshot["gameId"], id);
+        assert_eq!(snapshot["roomCode"], code);
+        assert_eq!(snapshot["songCount"], 7);
+        assert_eq!(snapshot["opened"], json!([]));
+        assert!(snapshot["players"].as_array().unwrap().iter().all(|p| p["score"] == 0));
+    }
+    let (_, stale) = call(&app, Some(&guest), "POST", &action_path,
+        json!({"action":"answer","text":"Reimei","slot":1,"expectedMatch":1})).await;
+    assert_eq!(stale["feedback"], "对局已更新");
+    assert_eq!(stale["players"][1]["score"], 0);
+    let (_, polled) = call(&app, Some(&guest), "GET", &path, json!(null)).await;
+    assert_eq!(polled["matchNumber"], 2);
+    assert_eq!(polled["players"].as_array().unwrap().len(), 2);
+    let room = ROOMS.lock().await.remove(id).unwrap();
+    assert_ne!(room.result_id, id);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -645,6 +854,31 @@ fn natural_winners_are_frozen_and_solo_times_require_every_song_guessed() {
 }
 
 #[test]
+fn guess_wins_only_count_with_unrestricted_song_selection() {
+    for mode in ["single", "public", "room"] {
+        for unrestricted in [true, false] {
+            let mut r = room("guess");
+            r.mode = mode.into();
+            if !unrestricted {
+                r.scopes = vec!["Chapter 5".into()];
+            }
+            r.round = r.puzzles.len();
+            for puzzle in &mut r.puzzles {
+                puzzle.solved_by = Some("a".into());
+            }
+            r.players[0].score = 500;
+            finish(&mut r, "correct", 2000);
+
+            let snapshot = view(&r, "a", 2000, None);
+            assert_eq!(snapshot.phase, "finished");
+            assert_eq!(snapshot.players[0].score, 500);
+            let record = result_record(&r, 2000);
+            assert_eq!(record.as_ref().map(|r| r.user.as_str()), unrestricted.then_some("a"));
+        }
+    }
+}
+
+#[test]
 fn guess_waits_for_every_loaded_image_and_ready_does_not_extend_time() {
     let mut r = room("guess");
     begin(&mut r, 1_000);
@@ -707,4 +941,23 @@ async fn prepared_jpeg_reuses_source_between_rooms_and_is_smaller_than_png() {
     assert_eq!(prepared_artwork(path.clone()).await.unwrap(),a);
     ART_SOURCES.invalidate(&artwork_cache_key(&path)).await;
     std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn distinct_clue_stages_share_the_lossless_resized_artwork() {
+    let path = std::env::temp_dir().join(format!("guess-decoded-{}.png", Uuid::new_v4()));
+    image::RgbImage::from_fn(1280, 720, |x, y| image::Rgb([x as u8, y as u8, (x+y) as u8]))
+        .save(&path).unwrap();
+    let start = std::time::Instant::now();
+    let expected = decode_art_source(&path).unwrap();
+    for _ in 1..5 { std::hint::black_box(decode_art_source(&path).unwrap()); }
+    let uncached = start.elapsed();
+    let start = std::time::Instant::now();
+    let first = shared_art_source(&path).unwrap();
+    for _ in 1..5 { assert!(Arc::ptr_eq(&first, &shared_art_source(&path).unwrap())); }
+    eprintln!("Five source preparations: original {uncached:?}, shared {:?}", start.elapsed());
+    assert_eq!(expected.as_bytes(), first.as_bytes());
+    image::RgbImage::new(20, 16).save(&path).unwrap();
+    assert!(!Arc::ptr_eq(&first, &shared_art_source(&path).unwrap()));
+    std::fs::remove_file(path).unwrap();
 }

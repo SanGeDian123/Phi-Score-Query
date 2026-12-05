@@ -2,11 +2,15 @@ import { chartRks, best, difficulties, type Score, type Snapshot, type Song } fr
 import oldConstants from './time-rewind-constants.json';
 
 export const releaseNotes = [
-  '“谱面播放与练习”功能新增打击音效调整设置；',
-  '支持Best N图片生成，上限200张谱面；',
-  '新增“时间回溯”模式，开启后，可查看旧定数体系下的RKS及Best 19。',
-  '新增RKS趋势图，在概览页面点击RKS数字即可进入。',
-  '优化了使用体验。',
+  '优化了综合分析数据的计算规则；',
+  '单曲页面新增曲目上线版本信息；',
+  '单曲页面支持按条件、标签筛选谱面；',
+  '开字母、猜曲绘玩法优化，开字母支持设置默认曲目数；',
+  '排行榜展示上限提升至前5,000名；',
+  '每日签到新增“签到时间”排行榜；',
+  '优化了使用体验与BP30成绩图的出图速度；',
+  '优化了使用体验，修复了部分已知问题；',
+  '欢迎加入QQ交流群：1138504500，获得最新安装包。',
 ];
 const constants = oldConstants as Record<string, Record<string, number>>;
 export function rewindSongs(songs: Song[]): Song[] {

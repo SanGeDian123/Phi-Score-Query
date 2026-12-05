@@ -14,6 +14,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Star,
   UnlockKeyhole,
   UserRound,
   UsersRound,
@@ -49,6 +50,7 @@ type User = {
   rks: number;
   challengeModeRank: number | null;
   leaderboardRank: number | null;
+  isSponsor?: boolean;
   publicHidden: Restriction;
   accountSuspended: Restriction;
 };
@@ -308,6 +310,28 @@ export function UserManagementPanel({ token, connected }: { token: string; conne
     }
   };
 
+  const toggleSponsor = async (user: User) => {
+    if (busyUser) return;
+    setBusyUser(user.userHash);
+    setUserActionError(null);
+    try {
+      const response = await fetch('/api/user-management/sponsor', {
+        method: 'POST',
+        headers: { 'X-Admin-Token': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userHash: user.userHash, isSponsor: !user.isSponsor }),
+      });
+      const { isSponsor } = await readJson<{ isSponsor: boolean }>(response);
+      const apply = (items: User[]) => items.map(item => item.userHash === user.userHash ? { ...item, isSponsor } : item);
+      setUsers(apply);
+      setRestrictedUsers(apply);
+      await refreshUserViews();
+    } catch (error) {
+      setUserActionError({ userHash: user.userHash, message: error instanceof Error ? error.message : '更新赞助者身份失败' });
+    } finally {
+      setBusyUser(null);
+    }
+  };
+
   const reviewAppeal = async (appeal: Appeal, status: 'reviewing' | 'accepted' | 'rejected') => {
     setBusyAppeal(appeal.id);
     setAppealError('');
@@ -354,7 +378,7 @@ export function UserManagementPanel({ token, connected }: { token: string; conne
             </form>
             {searchError && <p className="mt-3 text-sm text-muted-foreground" role="status">{searchError}</p>}
             <div className="mt-4 space-y-3">
-              {users.map((user, index) => <ManagedUserCard key={user.userHash} user={user} index={index} disabled={!connected || Boolean(busyUser) || savingRestriction} working={busyUser === user.userHash} error={userActionError?.userHash === user.userHash ? userActionError.message : undefined} onRestrict={openRestriction} onRemove={(item, kind) => void removeRestriction(item, kind)} />)}
+              {users.map((user, index) => <ManagedUserCard key={user.userHash} user={user} index={index} disabled={!connected || Boolean(busyUser) || savingRestriction} working={busyUser === user.userHash} error={userActionError?.userHash === user.userHash ? userActionError.message : undefined} onToggleSponsor={item => void toggleSponsor(item)} onRestrict={openRestriction} onRemove={(item, kind) => void removeRestriction(item, kind)} />)}
             </div>
           </CardContent>
         </Card>
@@ -394,7 +418,7 @@ export function UserManagementPanel({ token, connected }: { token: string; conne
             </form>
             {restrictedError && <p className="text-sm text-destructive" role="alert">{restrictedError}</p>}
             <div aria-busy={restrictedLoading} className="space-y-3">
-              {!connected ? <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-primary/15 px-4 text-center text-sm text-muted-foreground">连接后台后即可查看受限用户</div> : restrictedLoading && !restrictedLoaded ? <div className="grid min-h-32 place-items-center text-sm text-muted-foreground" role="status"><span className="flex items-center gap-2"><LoaderCircle className="size-5 animate-spin" />加载受限用户</span></div> : restrictedUsers.length ? restrictedUsers.map((user, index) => <ManagedUserCard key={user.userHash} user={user} index={index} disabled={restrictedLoading || Boolean(restrictedError) || Boolean(busyUser) || savingRestriction} working={busyUser === user.userHash} error={userActionError?.userHash === user.userHash ? userActionError.message : undefined} onRestrict={openRestriction} onRemove={(item, kind) => void removeRestriction(item, kind)} />) : !restrictedError && <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-primary/15 px-4 text-center text-sm text-muted-foreground"><span>{restrictedQuery ? '没有匹配的受限用户' : restrictionFilter === 'public_hidden' ? '暂无被禁止公开展示的用户' : restrictionFilter === 'account_suspended' ? '暂无被暂停账号的用户' : '暂无受限用户'}</span></div>}
+              {!connected ? <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-primary/15 px-4 text-center text-sm text-muted-foreground">连接后台后即可查看受限用户</div> : restrictedLoading && !restrictedLoaded ? <div className="grid min-h-32 place-items-center text-sm text-muted-foreground" role="status"><span className="flex items-center gap-2"><LoaderCircle className="size-5 animate-spin" />加载受限用户</span></div> : restrictedUsers.length ? restrictedUsers.map((user, index) => <ManagedUserCard key={user.userHash} user={user} index={index} disabled={restrictedLoading || Boolean(restrictedError) || Boolean(busyUser) || savingRestriction} working={busyUser === user.userHash} error={userActionError?.userHash === user.userHash ? userActionError.message : undefined} onToggleSponsor={item => void toggleSponsor(item)} onRestrict={openRestriction} onRemove={(item, kind) => void removeRestriction(item, kind)} />) : !restrictedError && <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-primary/15 px-4 text-center text-sm text-muted-foreground"><span>{restrictedQuery ? '没有匹配的受限用户' : restrictionFilter === 'public_hidden' ? '暂无被禁止公开展示的用户' : restrictionFilter === 'account_suspended' ? '暂无被暂停账号的用户' : '暂无受限用户'}</span></div>}
             </div>
             {connected && restrictedLoaded && <div className="flex flex-col gap-3 border-t border-primary/[0.07] pt-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
               <p aria-live="polite">共 <span className="font-semibold tabular-nums text-foreground">{restrictedTotal}</span> 位用户 · 每页 {restrictedPageSize} 位</p>
@@ -486,12 +510,13 @@ export function UserManagementPanel({ token, connected }: { token: string; conne
   );
 }
 
-function ManagedUserCard({ user, index, disabled, working, error, onRestrict, onRemove }: {
+function ManagedUserCard({ user, index, disabled, working, error, onRestrict, onRemove, onToggleSponsor }: {
   user: User;
   index: number;
   disabled: boolean;
   working: boolean;
   error?: string;
+  onToggleSponsor: (user: User) => void;
   onRestrict: (user: User, kind: RestrictionKind) => void;
   onRemove: (user: User, kind: RestrictionKind) => void;
 }) {
@@ -531,6 +556,7 @@ function ManagedUserCard({ user, index, disabled, working, error, onRestrict, on
           {user.accountSuspended.active ? '更新暂停时长' : '暂停账户使用'}
         </Button>
         {user.accountSuspended.active && <Button className="h-9 rounded-xl" onClick={() => onRemove(user, 'account_suspended')} variant="ghost"><UnlockKeyhole />恢复账户</Button>}
+        <Button className="h-9 rounded-xl" variant="outline" onClick={() => onToggleSponsor(user)}><Star />{user.isSponsor ? '取消赞助者' : '设为赞助者'}</Button>
         {working && <LoaderCircle aria-label="正在更新用户状态" className="size-4 self-center animate-spin text-primary" />}
       </fieldset>
       {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}

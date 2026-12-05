@@ -63,7 +63,7 @@ class AnalysisMotionTest {
         listOf(beginning,settled,intermediate,absolute).forEach{it.recycle()}
     }
     @Test fun detailTermsAppearBelowRadarAndUseTheThemeInBothModes() {
-        val terms=listOf("变速","交叉手","大跨度","三押","纵连","Hold 占手").mapIndexed{i,name->AbilityTagStat("t$i",name,16.8-i*.18,4,5,false)}
+        val terms=listOf("变速","交叉手","大跨度","三押","纵连","Hold 占手").mapIndexed{i,name->AbilityTagStat("t$i",name,16.8-i*.18,4,5,false, rankingScore=(2.5-i)*.2, difficultyMatched=true)}
         val data=ComprehensiveAnalysis("v3",1,1,sampleCount=24,coveredCount=18,axisMax=19.0,axes=axes,tagStats=terms,strongestTags=listOf("t0","t1","t2"),weakestTags=listOf("t5","t4","t3"))
         var root:View?=null
         var dark by mutableStateOf(false)

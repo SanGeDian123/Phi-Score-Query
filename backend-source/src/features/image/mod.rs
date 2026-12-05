@@ -1,4 +1,5 @@
 mod cover_loader;
+pub(crate) mod legacy_constants;
 pub mod handler;
 mod renderer;
 mod service;

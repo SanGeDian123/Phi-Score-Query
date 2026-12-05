@@ -30,6 +30,7 @@ use super::{
         ImageOutputCacheSpec, ImageQueryOpts, SvgRenderOptions, image_content_headers,
         render_svg_output_bytes, validate_image_query_opts,
     },
+    phi_plugin_status,
     runtime::{
         acquire_render_permit, blocking_join_error, duration_ms_i64, spawn_blocking_svg_generation,
         track_image_event,
@@ -146,6 +147,12 @@ pub(super) async fn render_ranking_image(
     if time_rewind && !matches!(mode, BnMode::B30) {
         return Err(AppError::Validation("时间回溯模式仅支持 B19，不支持 Best N 或 P30".into()));
     }
+    let legacy = if time_rewind {
+        Some(tokio::task::spawn_blocking(super::super::legacy_constants::snapshot).await.map_err(blocking_join_error)?)
+    } else { None };
+    if let (Some(requested), Some(data)) = (q.time_rewind_revision.as_deref(), legacy.as_ref()) {
+        if requested != data.revision { return Err(AppError::Conflict("旧定数已更新，请同步后重新生成".into())); }
+    }
     // 在存档获取、缓存查询和渲染排队之前拒绝超限请求。
     super::super::types::validate_best_n(req.n)?;
     validate_image_query_opts(&q)?;
@@ -179,11 +186,18 @@ pub(super) async fn render_ranking_image(
     // SVG 模式强制外链曲绘且不内嵌图片；缓存维度在同一处归一化，避免 hit/put 分叉。
     let output = ImageOutputCacheSpec::from_query(&q, req.embed_images);
     let app_version = normalized_app_version(req.app_version.as_deref());
+    let chart_constants = state.chart_constants.snapshot();
+    let show_phi_save_status = !time_rewind
+        && matches!(mode, BnMode::B30)
+        && q.template.as_deref() == Some("phi-plugin")
+        && phi_plugin_status::is_verified_catalog(&chart_constants);
     let show_classic_minimal_analysis = mode == BnMode::B30
         && !time_rewind
         && matches!(q.template.as_deref(), None | Some("minimal"));
     let filtered_cache_version = if time_rewind {
-        format!("{updated_for_cache}:known-song-filter-v1:time-rewind-20250214-{}", super::time_rewind::P1_RULES_VERSION)
+        format!("{updated_for_cache}:known-song-filter-v1:time-rewind-20250214-{}-{}", super::time_rewind::P1_RULES_VERSION, legacy.as_ref().unwrap().revision)
+    } else if show_phi_save_status {
+        format!("{updated_for_cache}:known-song-filter-v1:phi-plugin-save-status")
     } else if show_classic_minimal_analysis && q.template.is_none() {
         format!("{updated_for_cache}:known-song-filter-v1:classic-minimal-b30-analysis:classic-backdrop-v2")
     } else if show_classic_minimal_analysis {
@@ -249,6 +263,7 @@ pub(super) async fn render_ranking_image(
             if time_rewind {
                 headers.insert("X-PSQ-Time-Rewind", "20250214".parse().unwrap());
                 headers.insert("X-PSQ-Time-Rewind-Rules", super::time_rewind::P1_RULES_VERSION.parse().unwrap());
+                headers.insert("X-PSQ-Time-Rewind-Revision", legacy.as_ref().unwrap().revision.parse().unwrap());
             }
 
             let total_duration = t_total.elapsed();
@@ -271,8 +286,8 @@ pub(super) async fn render_ranking_image(
     }
 
     // cache miss：下载/解密/解析存档本体
-    let chart_constants = state.chart_constants.snapshot();
     let parsed = decrypt_image_save_from_meta(meta, chart_constants.clone(), user_hash_for_cache.as_deref(), taptap_version).await?;
+    let save_version = parsed.summary_parsed.as_ref().map_or(0, |summary| summary.game_version);
     let player_avatar = parsed
         .user
         .as_ref()
@@ -302,7 +317,7 @@ pub(super) async fn render_ranking_image(
         flatten_ms,
     } = {
         // 逻辑阶段（扁平化/排序/推分/统计）属于 CPU 密集 + 大量分配，避免阻塞 Tokio worker。
-        let chart_constants = if time_rewind { super::time_rewind::constants().clone() } else { chart_constants.clone() };
+        let chart_constants = legacy.as_ref().map_or_else(|| chart_constants.clone(), |data| data.constants.clone());
         let song_catalog = state.song_catalog.snapshot();
         let join = tokio::task::spawn_blocking(move || {
             bn_compute::build_bn_compute_output(BnComputeInput {
@@ -351,8 +366,15 @@ pub(super) async fn render_ranking_image(
             else { image_footer_text(app_version.as_deref()) },
         is_user_generated: false,
     };
-    let avg_acc = if show_classic_minimal_analysis {
+    let avg_acc = if show_classic_minimal_analysis
+        || (stats.image_title == "B30" && q.template.as_deref() == Some("phi-plugin"))
+    {
         super::avg_acc::load_avg_acc(state.stats_storage.as_deref(), exact_rks, &top).await
+    } else {
+        Vec::new()
+    };
+    let header_status = if show_phi_save_status {
+        phi_plugin_status::save_status(save_version, exact_rks)
     } else {
         Vec::new()
     };
@@ -383,6 +405,7 @@ pub(super) async fn render_ranking_image(
             svg_options.public_base_url(),
             svg_options.template_id(),
             &avg_acc,
+            &header_status,
             show_classic_minimal_analysis,
         )
     })
@@ -457,6 +480,7 @@ pub(super) async fn render_ranking_image(
     if time_rewind {
         headers.insert("X-PSQ-Time-Rewind", "20250214".parse().unwrap());
         headers.insert("X-PSQ-Time-Rewind-Rules", super::time_rewind::P1_RULES_VERSION.parse().unwrap());
+        headers.insert("X-PSQ-Time-Rewind-Revision", legacy.as_ref().unwrap().revision.parse().unwrap());
     }
     // 签名串放入响应头，便于客户端从任意格式（SVG/PNG/JPEG）直接提取验签字段。
     if let Some(ref line) = sig_header {

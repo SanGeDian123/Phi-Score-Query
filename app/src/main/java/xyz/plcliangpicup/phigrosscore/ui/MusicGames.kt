@@ -38,6 +38,8 @@ import xyz.plcliangpicup.phigrosscore.data.*
 
 internal fun musicGameTitle(kind: String) = if (kind == "letter") "开字母" else "猜曲绘"
 
+internal fun MusicGameStatus.canLeaveMusicGame(): Boolean = isGameSessionActive(phase) || (phase == "finished" && rematchEnabled)
+
 /** The current account's save profile is also available when an older game API omits it. */
 internal fun MusicGameStatus.withSelfProfile(profile: PlayerProfile?): MusicGameStatus {
     if (profile == null) return this
@@ -65,33 +67,42 @@ internal fun MusicGamePage(requestedKind: String, canPlay: Boolean, onBack: () -
     val controller = LocalMusicGames.current
     val ui = controller?.state?.collectAsState()?.value ?: MusicGameUiState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(ui.game?.gameId, ui.game?.phase) {
-        while (ui.game != null && ui.game.phase != "finished") {
-            delay(if (ui.game.phase == "waiting") 2_000 else 1_500)
+    LaunchedEffect(ui.game?.matchKey, ui.game?.phase, canPlay) {
+        while (canPlay && ui.game != null && (ui.game.phase != "finished" || ui.game.rematchEnabled)) {
+            delay(if (ui.game.phase == "waiting" || ui.game.phase == "finished") 2_000 else 1_500)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller?.refresh()
         }
     }
     MusicGameContent(requestedKind, ui, canPlay,
-        onCreate = { kind, mode, count, players -> controller?.create(kind, mode, count, players) },
+        onCreate = { kind, mode, count, players, scopes -> controller?.create(kind, mode, count, players, scopes) },
         onJoin = { controller?.join(it) }, onBoard = { k,b,c -> controller?.loadBoard(k,b,c) },
         onAction = { action, text, slot -> controller?.action(action, text, slot) },
         onLeave = { controller?.leave() }, onRetry = { controller?.refresh() },
-        onCloseResult = { controller?.reset() }, onBack = onBack,
+        onCloseResult = { controller?.reset() }, onBack = {
+            if (ui.game?.phase == "finished" && !ui.game.rematchEnabled) controller?.reset()
+            onBack()
+        },
         onArtworkReady = { id, round -> controller?.artworkPrepared(id, round) }, onArtworkError = { id, round -> controller?.artworkFailed(id, round) },
-        selfProfile = selfProfile.takeIf { canPlay })
+        selfProfile = selfProfile.takeIf { canPlay },
+        onLoadScopes = { controller?.loadScopes() },
+        onSetDefaultLetterCount = { controller?.setDefaultLetterCount(it) },
+        onReplay = { controller?.replay() })
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MusicGameContent(
     requestedKind: String, ui: MusicGameUiState, canPlay: Boolean = true,
-    onCreate: (String, String, Int, Int) -> Unit = { _, _, _, _ -> },
+    onCreate: (String, String, Int, Int, List<String>) -> Unit = { _, _, _, _, _ -> },
     onJoin:(String)->Unit = {}, onBoard:(String,String,Int)->Unit = {_,_,_->},
     onAction: (String, String, Int?) -> Unit = { _, _, _ -> }, onLeave: () -> Unit = {},
     onRetry: () -> Unit = {}, onCloseResult: () -> Unit = {}, onBack: () -> Unit = {},
     onArtworkReady: (String, Int) -> Unit = { _, _ -> }, onArtworkError: (String, Int) -> Unit = { _, _ -> },
     keyboardVisible: Boolean = WindowInsets.isImeVisible,
     selfProfile: PlayerProfile? = null,
+    onLoadScopes: () -> Unit = {},
+    onSetDefaultLetterCount: (Int) -> Unit = {},
+    onReplay: () -> Unit = {},
 ) {
     val phaseStates = rememberSaveableStateHolder()
     val game = remember(ui.game, selfProfile) { ui.game?.withSelfProfile(selfProfile) }
@@ -100,14 +111,16 @@ internal fun MusicGameContent(
     val self = game?.players?.firstOrNull { it.isMe }
     val opponent = game?.players?.firstOrNull { !it.isMe }
     var showRules by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf<String?>(null) }
-    var selectedSlot by rememberSaveable(game?.gameId) { mutableIntStateOf(1) }
-    var answer by rememberSaveable(game?.gameId, game?.round) { mutableStateOf("") }
-    var answerEditVersion by remember(game?.gameId, game?.round) { mutableIntStateOf(0) }
-    var handledAnswerFeedback by rememberSaveable(game?.gameId, game?.round) { mutableLongStateOf(0) }
-    val answerError = remember(game?.gameId, game?.round) { Animatable(0f) }
-    val answerOpacity = remember(game?.gameId, game?.round) { Animatable(1f) }
-    var character by rememberSaveable(game?.gameId) { mutableStateOf("") }
+    var confirm by remember(game?.matchKey) { mutableStateOf<String?>(null) }
+    var showLetterSettings by rememberSaveable { mutableStateOf(false) }
+    var selectedSlot by rememberSaveable(game?.matchKey) { mutableIntStateOf(1) }
+    var answer by rememberSaveable(game?.matchKey, game?.round) { mutableStateOf("") }
+    var answerEditVersion by remember(game?.matchKey, game?.round) { mutableIntStateOf(0) }
+    var handledAnswerFeedback by rememberSaveable(game?.matchKey, game?.round) { mutableLongStateOf(0) }
+    val answerError = remember(game?.matchKey, game?.round) { Animatable(0f) }
+    val answerOpacity = remember(game?.matchKey, game?.round) { Animatable(1f) }
+    var character by rememberSaveable(game?.matchKey) { mutableStateOf("") }
+    val activePlayers = game?.players?.count { it.active } ?: 0
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(game?.deadlineAtEpochMs) { while (game?.deadlineAtEpochMs != null) { now = System.currentTimeMillis(); delay(250) } }
     LaunchedEffect(game?.puzzles) {
@@ -115,12 +128,12 @@ internal fun MusicGameContent(
             game.puzzles.firstOrNull { it.answer == null }?.let { selectedSlot = it.slot }
         }
     }
-    LaunchedEffect(ui.answerFeedback, game?.gameId, game?.round, answerEditVersion) {
+    LaunchedEffect(ui.answerFeedback, game?.matchKey, game?.round, answerEditVersion) {
         answerError.snapTo(0f)
         answerOpacity.snapTo(1f)
         val feedback = ui.answerFeedback ?: return@LaunchedEffect
         val currentGame = game ?: return@LaunchedEffect
-        if (feedback.gameId != currentGame.gameId || feedback.round != currentGame.round || feedback.sequence <= handledAnswerFeedback) return@LaunchedEffect
+        if (feedback.gameId != currentGame.matchKey || feedback.round != currentGame.round || feedback.sequence <= handledAnswerFeedback) return@LaunchedEffect
         handledAnswerFeedback = feedback.sequence
         if (answer.trim() != feedback.answer.trim()) return@LaunchedEffect
         if (feedback.correct) {
@@ -134,8 +147,16 @@ internal fun MusicGameContent(
             answerOpacity.snapTo(1f)
         }
     }
-    BackHandler { onBack() }
-    FeatureScaffold(musicGameTitle(kind), onBack = onBack, actions = {
+    val requestBack = {
+        if (!ui.busy) {
+            if (game?.canLeaveMusicGame() == true) confirm = "leave" else onBack()
+        }
+    }
+    BackHandler(onBack = requestBack)
+    FeatureScaffold(musicGameTitle(kind), onBack = requestBack, actions = {
+        if (kind == "letter") IconButton(onClick = { showLetterSettings = true }) {
+            Icon(Icons.Default.Settings, "默认曲目数量", tint = AppTextMuted)
+        }
         IconButton(onClick = { showRules = true }) { Icon(Icons.Default.Info, "玩法说明", tint = AppTextMuted) }
     }) {
         // The app Scaffold already applies and consumes safeDrawing, including IME.
@@ -159,33 +180,43 @@ internal fun MusicGameContent(
             }, label = "music-game-phase", modifier = Modifier.weight(1f)) { phase ->
                 phaseStates.SaveableStateProvider(if (phase == "entry") "entry-$requestedKind" else "${game?.gameId}-$phase") {
                 if (phase == "entry" || game == null) {
-                    MusicGameEntry(kind, ui, canPlay, onCreate, onJoin, onBoard)
+                    MusicGameEntry(kind, ui, canPlay, onCreate, onJoin, onBoard, onLoadScopes)
                 } else {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val wide = maxWidth >= 720.dp
                         val artworkHeightLimit = (maxHeight - 100.dp).coerceAtLeast(80.dp)
                         val board: @Composable () -> Unit = {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (phase == "lobby") {
-                                    GamePanel { Text("房间号",color=AppTextMuted); androidx.compose.foundation.text.selection.SelectionContainer { Text(game.roomCode.orEmpty(),fontSize=32.sp,color=AppAccent) }; Text("${game.players.size} / ${game.maxPlayers} 人") }
-                                } else if (phase == "waiting" || phase == "matching_success") {
+                                if (phase == "lobby" || (phase == "finished" && game.rematchEnabled && activePlayers < 2)) {
+                                    GamePanel {
+                                        Text("房间号", color = AppTextMuted)
+                                        androidx.compose.foundation.text.selection.SelectionContainer {
+                                            Text(game.roomCode.orEmpty(), fontSize = 32.sp, color = AppAccent)
+                                        }
+                                        Text("$activePlayers / ${game.maxPlayers} 人")
+                                        if (game.scopes.isNotEmpty()) Text(game.scopes.joinToString("、", transform = ::musicGameScopeName),
+                                            color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                if (phase == "waiting" || phase == "matching_success") {
                                     GamePanel {
                                         val seconds = (((game.deadlineAtEpochMs ?: now) - now - ui.serverOffsetMs).coerceAtLeast(0) + 999) / 1000
                                         GameMatchWaiting(seconds, selfAvatar = self?.avatar, opponentAvatar = opponent?.avatar,
-                                            selfName = self?.nickname.orEmpty(), opponentName = opponent?.nickname.orEmpty(), matched = phase == "matching_success")
+                                            selfName = self?.nickname.orEmpty(), opponentName = opponent?.nickname.orEmpty(), matched = phase == "matching_success",
+                                            selfSponsorHighlight = self?.sponsorHighlight == true, opponentSponsorHighlight = opponent?.sponsorHighlight == true)
                                     }
-                                } else {
+                                } else if (phase != "lobby") {
                                     if (kind == "letter" && game.puzzles.isNotEmpty()) {
                                         if (phase != "playing" && !keyboardVisible) LetterBoardHeader(game, now, ui.serverOffsetMs)
                                         game.puzzles.forEach { puzzle ->
                                             val selected = selectedSlot == puzzle.slot && phase == "playing" && puzzle.answer == null
-                                            key(game.gameId, puzzle.slot) {
+                                            key(game.matchKey, puzzle.slot) {
                                                 val bringIntoView = remember { BringIntoViewRequester() }
                                                 LaunchedEffect(selected, keyboardVisible) {
                                                     if (selected) { delay(350); bringIntoView.bringIntoView() }
                                                 }
                                                 val errorSequence = ui.answerFeedback?.takeIf {
-                                                    !it.correct && it.gameId == game.gameId && it.round == game.round && it.slot == puzzle.slot
+                                                    !it.correct && it.gameId == game.matchKey && it.round == game.round && it.slot == puzzle.slot
                                                 }?.sequence ?: 0
                                                 LetterPuzzleTag(puzzle, selected, errorSequence, Modifier.bringIntoViewRequester(bringIntoView)) {
                                                     if (puzzle.answer == null && phase == "playing") selectedSlot = puzzle.slot
@@ -194,7 +225,9 @@ internal fun MusicGameContent(
                                         }
                                     } else if (kind == "guess" && game.puzzles.isNotEmpty()) {
                                         if (phase != "playing" && !keyboardVisible) GameRoundHeader(game, now, ui.serverOffsetMs)
-                                        GameArtwork(ui, artworkHeightLimit, onReady = { onArtworkReady(game.gameId, game.round) }, onError = { onArtworkError(game.gameId, game.round) })
+                                        if (self?.active != false) {
+                                            GameArtwork(ui, artworkHeightLimit, onReady = { onArtworkReady(game.matchKey, game.round) }, onError = { onArtworkError(game.matchKey, game.round) })
+                                        }
                                         if (phase == "loading") Text(if (game.artworkReady) "等待其他玩家加载曲绘" else "正在加载曲绘", color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
                                         if (phase == "playing") {
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -208,7 +241,15 @@ internal fun MusicGameContent(
                                         if (phase != "playing" && phase != "loading") GamePanel {
                                             Text(if (game.finishReason == "correct") "猜中了" else if (game.finishReason == "timeout") "时间到" else "本轮答案", color = AppTextMuted, style = MaterialTheme.typography.labelMedium)
                                             Text(game.puzzles.lastOrNull()?.answer ?: "—", style = MaterialTheme.typography.headlineSmall, color = AppAccent)
-                                            game.puzzles.lastOrNull()?.solvedBy?.let { Text("$it 抢答成功", style = MaterialTheme.typography.bodySmall, color = AppTextMuted) }
+                                            game.puzzles.lastOrNull()?.let { puzzle ->
+                                                puzzle.solvedBy?.let { solver ->
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        SponsorNickname(solver, puzzle.solverSponsorHighlight,
+                                                            Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall.copy(color = AppTextMuted))
+                                                        Text("抢答成功", style = MaterialTheme.typography.bodySmall, color = AppTextMuted)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     if (phase == "finished") Text(when (game.finishReason) { "player_left" -> "玩家已退出，对局结束"; "match_timeout" -> "暂未匹配到对手，请重新匹配"; "cancelled" -> "已取消匹配"; "ended" -> "已结束并公布答案"; "inactive" -> "等待超时，对局结束"; "artwork_timeout" -> "曲绘加载超时，请重新开始"; else -> "对局已完成" }, color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
@@ -222,7 +263,7 @@ internal fun MusicGameContent(
                                     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         GameAvatar(player.avatar, player.nickname, Modifier.size(30.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(player.nickname, style = MaterialTheme.typography.bodyMedium)
+                                            SponsorNickname(player.nickname, player.sponsorHighlight, style = MaterialTheme.typography.bodyMedium)
                                             if (!player.active || (game.mode=="room" && player.isHost)) Text(if (!player.active) "已离开" else "房主", style = MaterialTheme.typography.labelSmall, color = AppTextMuted)
                                         }
                                         Text("${player.score}", color = AppAccent, fontFamily = AppNumericFont, fontSize = 22.sp)
@@ -233,7 +274,8 @@ internal fun MusicGameContent(
                         if (phase == "waiting" || phase == "matching_success") {
                             val seconds = gameSecondsRemaining(game, now, ui.serverOffsetMs)
                             GameMatchWaiting(seconds, selfAvatar = self?.avatar, opponentAvatar = opponent?.avatar,
-                                selfName = self?.nickname.orEmpty(), opponentName = opponent?.nickname.orEmpty(), matched = phase == "matching_success")
+                                selfName = self?.nickname.orEmpty(), opponentName = opponent?.nickname.orEmpty(), matched = phase == "matching_success",
+                                selfSponsorHighlight = self?.sponsorHighlight == true, opponentSponsorHighlight = opponent?.sponsorHighlight == true)
                         } else if (wide) Row(Modifier.fillMaxSize().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) { board() }
                             Column(Modifier.width(240.dp).verticalScroll(rememberScrollState())) { scores() }
@@ -253,7 +295,7 @@ internal fun MusicGameContent(
                                 }
                             }
                             OutlinedTextField(character, { character = it.take(2) }, label = { Text("翻开字符") }, singleLine = true,
-                                modifier = Modifier.weight(1f), enabled = !ui.busy,
+                                modifier = Modifier.weight(1f),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { revealCharacter() }))
                             OutlinedButton(onClick = revealCharacter, enabled = !ui.busy && character.codePointCount(0, character.length) == 1) { Text("翻开") }
                             TextButton(onClick = { onAction("hint", "", null) }, enabled = !ui.busy) { Text("提示") }
@@ -268,40 +310,95 @@ internal fun MusicGameContent(
                                     contentDescription = if (kind == "letter") "点击输入第 $selectedSlot 首曲目名称" else "曲名或别名"
                                     if (kind == "guess" && answerError.value > 0f) stateDescription = "答案错误"
                                 }.weight(1f),
-                                enabled = !ui.busy, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(onSend = { if (answer.isNotBlank() && !ui.busy) submit() }))
                             Button(onClick = submit, enabled = !ui.busy && answer.isNotBlank()) { Text("猜曲") }
                         }
                     }
                     if (!keyboardVisible || game.phase != "playing") Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (game.phase == "finished") Button(onClick = onCloseResult, modifier = Modifier.weight(1f)) { Text("返回大厅") }
+                        if (game.phase == "finished") {
+                            when {
+                                game.rematchEnabled -> {
+                                    Button(onClick = onReplay, enabled = game.isHost && activePlayers >= 2 && !ui.busy,
+                                        modifier = Modifier.weight(1f)) {
+                                        Text(when {
+                                            activePlayers < 2 -> "等待玩家加入"
+                                            game.isHost -> "开始下一局"
+                                            else -> "等待房主开始下一局"
+                                        })
+                                    }
+                                    TextButton(onClick = requestBack, enabled = !ui.busy) { Text("退出房间") }
+                                }
+                                game.mode == "single" -> {
+                                    Button(onClick = onReplay, enabled = !ui.busy && canPlay, modifier = Modifier.weight(1f)) { Text("再来一局") }
+                                    TextButton(onClick = onCloseResult, enabled = !ui.busy) { Text("返回大厅") }
+                                }
+                                else -> Button(onClick = onCloseResult, modifier = Modifier.weight(1f)) { Text("返回大厅") }
+                            }
+                        }
                         else {
-                            if (game.phase=="lobby") Button(onClick={onAction("start","",null)},enabled=game.isHost && game.players.size>=2 && !ui.busy,modifier=Modifier.weight(1f)){Text(if(game.isHost) "开始游戏" else "等待房主")}
+                            if (game.phase=="lobby") Button(onClick={onAction("start","",null)},enabled=game.isHost && activePlayers>=2 && !ui.busy,modifier=Modifier.weight(1f)){Text(if(game.isHost) "开始游戏" else "等待房主")}
                             else if (game.phase == "round_result") Button(onClick = { onAction("next", "", null) },
                                 enabled = !ui.busy && !game.myRoundReady && (game.mode!="room" || game.isHost), modifier = Modifier.weight(1f)) {
                                 Text(if (game.myRoundReady) "等待对方确认" else if (game.mode == "public") "确认进入下一轮" else if(game.mode=="room" && !game.isHost) "等待房主" else "下一轮")
                             } else Spacer(Modifier.weight(1f))
                             if (game.isHost && game.mode != "public" && game.phase != "waiting" && game.phase!="lobby") TextButton(onClick = { confirm = "end" }, enabled = !ui.busy) { Text("结束本局") }
-                            TextButton(onClick = { if (game.phase == "waiting") onLeave() else confirm = "leave" }, enabled = !ui.busy) { Text(if (game.phase == "waiting") "取消匹配" else "退出") }
+                            TextButton(onClick = requestBack, enabled = !ui.busy) { Text(if (game.phase == "waiting") "取消匹配" else "退出") }
                         }
                     }
                 }
             }
         }
     }
+    if (showLetterSettings && kind == "letter") DefaultLetterCountDialog(ui.defaultLetterCount ?: 10,
+        onDismiss = { showLetterSettings = false }, onSave = { count ->
+            onSetDefaultLetterCount(count)
+            showLetterSettings = false
+        })
     if (showRules) AlertDialog(onDismissRequest = { showRules = false }, title = { Text("${musicGameTitle(kind)} · 玩法") },
-        text = { Text(if (kind == "letter") "${game?.let { "本局共 ${it.songCount} 首曲名。" } ?: "单人和自定义房间可选择 1–20 首，公开匹配固定 10 首。"}曲名同时遮挡，空格保留。点击题目选择题号，输入曲名或别名抢答，每首 1 分。翻开字符会同步揭示全部对应位置，英文字母不区分大小写。提示会随机翻开一个字符。曲名全部翻开则自动揭晓，不计分。限时 10 分钟。" else "共 5 轮，从局部、模糊曲绘猜曲名或别名。每 20 秒自动扩大视野并减轻模糊，单轮最长 4 分 30 秒。最先答对者得分，初始 100 分，每次展开减少 7 分，最低 10 分。双人模式双方确认，自定义房间由房主推进下一轮。") },
+        text = { Text(if (kind == "letter") "${game?.let { "本局共 ${it.songCount} 首曲名。" } ?: "单人和自定义房间可选择 1–20 首，公开匹配固定 10 首。"}曲名同时遮挡，空格保留。点击题目选择题号，输入曲名或别名抢答，每首 1 分。翻开英文字母时，也会揭开同首字母的汉字拼音和日文罗马音。《彩》和《光》须直接翻开原字。提示会随机翻开一个字符。曲名全部翻开则自动揭晓，限时 10 分钟。" else "共 5 轮，从局部、模糊曲绘猜曲名或别名。每 20 秒自动扩大视野并减轻模糊，单轮最长 4 分 30 秒。最先答对者得分，初始 100 分，每次展开减少 7 分，最低 10 分。双人模式双方确认，自定义房间由房主推进下一轮。") },
         confirmButton = { TextButton(onClick = { showRules = false }) { Text("知道了") } })
-    confirm?.let { action -> AlertDialog(onDismissRequest = { confirm = null }, title = { Text(if (action == "end") "结束本局？" else "退出对局？") },
-        text = { Text(if (action == "end") "将向所有玩家公布答案并结束本局。" else when(game?.mode) { "room" -> "退出后停止参与计分；剩余不足 2 人时，对局结束。"; "single" -> "退出后将结束本局。返回按钮可暂时离开页面并保留对局。"; else -> "退出后将停止参与计分，双人对局会结束。返回按钮可暂时离开页面并保留对局。" }) },
-        confirmButton = { TextButton(onClick = { if (action == "end") onAction("end", "", null) else onLeave(); confirm = null }) { Text(if (action == "end") "结束并公布" else "退出对局", color = AppDanger) } },
-        dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } }) }
+    if (game != null && game.canLeaveMusicGame()) confirm?.takeUnless { it == "end" && game.phase == "finished" }?.let { action ->
+        val label = when {
+            action == "end" -> "结束本局"
+            game.phase == "waiting" -> "取消匹配"
+            game.phase == "lobby" || game.phase == "finished" -> "退出房间"
+            else -> "退出对局"
+        }
+        val consequence = when {
+            action == "end" -> "将向所有玩家公布答案并结束本局。"
+            game.phase == "waiting" -> "确认后将结束本次匹配。"
+            game.phase == "lobby" || game.phase == "finished" -> "确认后将离开房间。"
+            game.mode == "room" -> "退出后停止参与计分。剩余不足 2 人时，本局结束。"
+            else -> "退出后将结束并结算本局。"
+        }
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("$label？") }, text = { Text(consequence) },
+            confirmButton = {
+                TextButton(enabled = !ui.busy, onClick = {
+                    confirm = null
+                    if (action == "end") onAction("end", "", null) else onLeave()
+                }) {
+                    Text(when {
+                        action == "end" -> "结束并公布"
+                        game.phase == "waiting" -> "结束匹配"
+                        else -> label
+                    }, color = AppDanger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } })
+    }
 }
 
 @Composable
-private fun MusicGameEntry(kind: String, ui:MusicGameUiState, canPlay: Boolean, onCreate: (String, String,Int,Int) -> Unit,onJoin:(String)->Unit,onBoard:(String,String,Int)->Unit) {
+private fun MusicGameEntry(
+    kind: String, ui: MusicGameUiState, canPlay: Boolean,
+    onCreate: (String, String, Int, Int, List<String>) -> Unit, onJoin: (String) -> Unit,
+    onBoard: (String, String, Int) -> Unit, onLoadScopes: () -> Unit,
+) {
     val busy=ui.busy
-    var countText by rememberSaveable {mutableStateOf("10")}
+    var countText by remember(ui.defaultLetterCount) { mutableStateOf((ui.defaultLetterCount ?: 10).toString()) }
+    var scopes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var showScopes by rememberSaveable { mutableStateOf(false) }
     var playerText by rememberSaveable {mutableStateOf("8")}
     var code by rememberSaveable {mutableStateOf("")}
     var board by rememberSaveable(kind) {mutableStateOf("wins")}
@@ -330,8 +427,18 @@ private fun MusicGameEntry(kind: String, ui:MusicGameUiState, canPlay: Boolean, 
                 }
             }
             if(kind=="letter" && mode!="public") OutlinedTextField(countText,{countText=it.filter(Char::isDigit).take(2)},label={Text("选曲数量（1–20）")},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+            if (kind == "guess") OutlinedButton(onClick = { showScopes = true; onLoadScopes() },
+                enabled = canPlay && !busy, modifier = Modifier.fillMaxWidth()) {
+                Text("限定范围", Modifier.weight(1f))
+                Text(when (scopes.size) {
+                    0 -> "不限"
+                    1 -> musicGameScopeName(scopes.first())
+                    else -> "已选 ${scopes.size} 项"
+                }, color = AppTextMuted)
+                Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp), tint = AppTextMuted)
+            }
             if(mode=="room") OutlinedTextField(playerText,{playerText=it.filter(Char::isDigit).take(1)},label={Text("人数上限（2–8）")},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
-            Button(onClick = { onCreate(kind, mode,count,if(mode=="room") playerText.toIntOrNull()?:8 else 8) }, enabled = canPlay && !busy && count in 1..20 && (mode!="room" || playerText.toIntOrNull() in 2..8), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { onCreate(kind, mode, count, if (mode == "room") playerText.toIntOrNull() ?: 8 else 8, scopes) }, enabled = canPlay && !busy && count in 1..20 && (mode!="room" || playerText.toIntOrNull() in 2..8), modifier = Modifier.fillMaxWidth()) {
                 if (busy) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
                 Text(if (mode == "single") "开始单人游戏" else if(mode=="room") "创建房间" else "开始公开匹配")
             }
@@ -346,6 +453,8 @@ private fun MusicGameEntry(kind: String, ui:MusicGameUiState, canPlay: Boolean, 
             if (!canPlay) Text("请先登录后开始游戏", color = AppTextMuted, style = MaterialTheme.typography.bodyMedium)
         }
     }
+    if (showScopes && kind == "guess") MusicGameScopeDialog(ui, scopes, onLoadScopes,
+        onDismiss = { showScopes = false }, onApply = { scopes = ArrayList(it); showScopes = false })
 }
 
 private fun musicGameEntryRules(kind: String, mode: String): String = when {
@@ -394,10 +503,10 @@ internal fun GameArtwork(ui: MusicGameUiState, heightLimit: androidx.compose.ui.
     val game=ui.game
     val hidden=game?.phase=="loading"&&game.mode!="single"
     // Readiness means the clue has been decoded; it does not require revealing it.
-    LaunchedEffect(ui.artworkBitmap,game?.gameId,game?.round,game?.phase) {
+    LaunchedEffect(ui.artworkBitmap,game?.matchKey,game?.round,game?.phase) {
         if(ui.artworkBitmap!=null&&game?.phase=="loading") {withFrameNanos{};onReady()}
     }
-    LaunchedEffect(ui.artwork,game?.gameId,game?.round,hidden) {
+    LaunchedEffect(ui.artwork,game?.matchKey,game?.round,hidden) {
         if(hidden&&ui.artwork!=null) {
             val decoded=withContext(Dispatchers.Default) {
                 android.graphics.BitmapFactory.decodeByteArray(ui.artwork,0,ui.artwork.size)

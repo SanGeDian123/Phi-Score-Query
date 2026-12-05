@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use crate::error::AppError;
 use crate::features::image::Theme;
 use crate::rks_contract::engine;
 
-use super::bn_background::select_random_background;
+use super::bn_background::phi_background;
 use super::bn_card_acc::{pre_calculated_push_acc_for_score, resolve_push_acc_hint};
 use super::bn_card_cover::resolve_card_cover_href;
 use super::resources::get_scaled_image_data_uri;
@@ -26,6 +26,7 @@ use super::{MAIN_FONT_NAME, PlayerStats, RenderRecord};
 
 pub(super) mod histogram;
 pub(super) mod comprehensive;
+mod suggest_font;
 
 // The upstream Phi-Plugin HTML is authored on a 1200 px canvas. These values
 // intentionally mirror b19.css instead of sharing the dimensions of the other
@@ -33,20 +34,31 @@ pub(super) mod comprehensive;
 const WIDTH: u32 = 1200;
 const CARD_GAP_X: f64 = 35.0;
 const CARD_STEP_X: f64 = 395.0;
-const CARD_STEP_Y: f64 = 125.0;
+const CARD_HEIGHT: f64 = 100.0;
+const BP30_ROW_GAP: f64 = 24.0; // .song and .over_flow margin-bottom: 2% of 1200 px
+const DIVIDER_HEIGHT: f64 = 30.0;
+const ANALYSIS_PANEL_MARGIN: f64 = 20.0; // .b30-analysis-row margin-top
 
 #[derive(Clone, Copy)]
 struct RankPalette {
     primary: &'static str,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct AvgAcc {
+    pub(crate) acc: f64,
+    pub(crate) stronger_band: bool,
+}
+
 pub(super) fn generate_phi_plugin_svg<S>(
     scores: &[RenderRecord],
     stats: &PlayerStats,
     push_acc_map: Option<&HashMap<String, engine::PushAccHint, S>>,
-    theme: Theme,
+    _theme: Theme,
     embed_images: bool,
     public_illustration_base_url: Option<&str>,
+    avg_acc: &[Option<AvgAcc>],
+    header_status: &[String],
 ) -> Result<String, AppError>
 where
     S: std::hash::BuildHasher,
@@ -61,24 +73,34 @@ where
     } else {
         !stats.ap_top_3_scores.is_empty()
     };
-    let main_y = if has_ap_section { 300.0 } else { 175.0 };
+    let bp30_layout = !is_best_n;
+    let (first_y, card_step_y) = if bp30_layout {
+        (176.0, CARD_HEIGHT + BP30_ROW_GAP)
+    } else {
+        (175.0, 125.0)
+    };
+    let main_y = if has_ap_section { first_y + card_step_y } else { first_y };
     let core_count = if is_best_n { scores.len() } else { scores.len().min(27) };
     let overflow_count = scores.len().saturating_sub(core_count);
     let core_rows = core_count.div_ceil(3);
     let overflow_rows = overflow_count.div_ceil(3);
-    // Remove the last row's unused 25 px spacing before the divider's own inset.
-    let divider_y = main_y + core_rows as f64 * CARD_STEP_Y - 20.0;
-    let overflow_y = divider_y + 65.0;
+    let divider_y = main_y + core_rows as f64 * card_step_y;
+    let overflow_y = divider_y + DIVIDER_HEIGHT + BP30_ROW_GAP;
     let content_bottom = if overflow_count > 0 {
-        overflow_y + overflow_rows as f64 * CARD_STEP_Y
+        overflow_y + overflow_rows as f64 * card_step_y
     } else {
-        main_y + core_rows as f64 * CARD_STEP_Y
+        divider_y
     };
     let histogram = (!is_p30 && !is_best_n)
         .then(|| histogram::RksHistogram::new(&stats.ap_top_3_scores, scores))
         .flatten();
-    let analysis_height = histogram.as_ref().map_or(0.0, |_| histogram::HEIGHT + 45.0);
-    let total_height = (content_bottom + analysis_height + 45.0).ceil().max(520.0) as u32;
+    let analysis_panel_y = content_bottom + DIVIDER_HEIGHT + BP30_ROW_GAP + ANALYSIS_PANEL_MARGIN;
+    let image_content_end = if histogram.is_some() {
+        analysis_panel_y + histogram::HEIGHT
+    } else {
+        content_bottom
+    };
+    let total_height = (image_content_end + 45.0).ceil().max(520.0) as u32;
     let palette = rank_palette(
         stats
             .challenge_rank
@@ -87,50 +109,64 @@ where
     );
     let engine_records: Vec<engine::RksRecord> =
         scores.iter().filter_map(to_engine_record).collect();
-    let background = select_random_background(
-        &theme,
-        embed_images,
-        public_illustration_base_url,
-        WIDTH,
-        total_height,
-        "#ffffff".to_string(),
+    let (background, already_blurred) = phi_background(
+        embed_images, public_illustration_base_url, WIDTH, total_height, true,
     );
-    let prepared_background = if total_height > 2048 {
-        background.source_path.as_deref().and_then(|path| {
-            super::resource_scaled::get_blurred_background_data_uri(path, 1440,
-                (f64::from(total_height) * 1.2).round() as u32, 20.0)
-        })
-    } else { None };
 
     let mut svg = String::with_capacity(260_000);
     writeln!(
         svg,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{total_height}" viewBox="0 0 {WIDTH} {total_height}">"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{WIDTH}" height="{total_height}" viewBox="0 0 {WIDTH} {total_height}">"##,
     )
     .map_err(svg_fmt_error)?;
     write_defs(&mut svg)?;
-    write_background(&mut svg, prepared_background.as_deref().or(background.image_href.as_deref()), total_height, prepared_background.is_some())?;
-    write_header(&mut svg, stats, palette)?;
+    if bp30_layout && let Some(font) = suggest_font::SuggestFont::bundled() {
+        font.write_defs(&mut svg)?;
+    }
+    let perfect_top = if is_p30 && !custom_p30 {
+        scores
+    } else {
+        stats.ap_top_3_scores.as_slice()
+    };
+    let perfect_top = if has_ap_section {
+        &perfect_top[..perfect_top.len().min(3)]
+    } else {
+        &[]
+    };
+    let grades: BTreeSet<_> = scores.iter().chain(perfect_top).map(grade_for).collect();
+    svg.push_str("<defs>");
+    for grade in grades {
+        if let Some(icon) = grade_icon_data_uri(grade) {
+            // icon is a locally encoded PNG data URI, safe inside an XML attribute.
+            writeln!(svg, r##"<image id="phi-grade-{grade}" href="{icon}" x="166.2" y="36.94" width="35.28" height="63" preserveAspectRatio="xMinYMin meet" filter="url(#icon-glow)"/>"##)
+                .map_err(svg_fmt_error)?;
+        }
+    }
+    svg.push_str("</defs>");
+    write_background(&mut svg, background.as_deref(), total_height, already_blurred)?;
+    let data_right = write_header(&mut svg, stats, palette)?;
+    if is_p30 {
+        write_header_status(&mut svg, &["All Perfect Mode"], data_right)?;
+    } else if !header_status.is_empty() {
+        write_header_status(&mut svg, header_status, data_right)?;
+    }
     if is_best_n {
         writeln!(svg, r##"<text x="1120" y="167" text-anchor="end" class="data-text">{}</text>"##,
             escape_xml(&stats.image_title)).map_err(svg_fmt_error)?;
     }
 
     if has_ap_section {
-        let perfect_top = if is_p30 && !custom_p30 {
-            scores
-        } else {
-            stats.ap_top_3_scores.as_slice()
-        };
-        for (index, score) in perfect_top.iter().take(3).enumerate() {
+        for (index, score) in perfect_top.iter().enumerate() {
             write_card(
                 &mut svg,
                 score,
                 index,
                 CARD_GAP_X + index as f64 * CARD_STEP_X,
-                175.0,
+                first_y,
                 true,
                 false,
+                bp30_layout,
+                None,
                 push_acc_map,
                 &engine_records,
                 embed_images,
@@ -147,9 +183,11 @@ where
             score,
             index,
             CARD_GAP_X + col as f64 * CARD_STEP_X,
-            main_y + row as f64 * CARD_STEP_Y,
+            main_y + row as f64 * card_step_y,
             false,
             custom_p30,
+            bp30_layout,
+            avg_acc.get(index).copied().flatten(),
             push_acc_map,
             &engine_records,
             embed_images,
@@ -167,9 +205,11 @@ where
                 score,
                 core_count + offset,
                 CARD_GAP_X + col as f64 * CARD_STEP_X,
-                overflow_y + row as f64 * CARD_STEP_Y,
+                overflow_y + row as f64 * card_step_y,
                 false,
                 custom_p30,
+                bp30_layout,
+                avg_acc.get(core_count + offset).copied().flatten(),
                 push_acc_map,
                 &engine_records,
                 embed_images,
@@ -179,8 +219,8 @@ where
     }
 
     if let Some(histogram) = histogram {
-        write_section_divider(&mut svg, content_bottom - 20.0, "B30 数据分析")?;
-        histogram.write_svg(&mut svg, content_bottom + 45.0)?;
+        write_section_divider(&mut svg, content_bottom, "B30 数据分析")?;
+        histogram.write_svg(&mut svg, analysis_panel_y)?;
     }
 
     let footer = stats
@@ -205,11 +245,11 @@ fn write_defs(svg: &mut String) -> Result<(), AppError> {
 <linearGradient id="phi-bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#111822"/><stop offset=".52" stop-color="#202a34"/><stop offset="1" stop-color="#0a1118"/></linearGradient>
 <linearGradient id="cover-placeholder" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#39464d"/><stop offset=".5" stop-color="#12191d"/><stop offset="1" stop-color="#050708"/></linearGradient>
 <filter id="background-blur" x="-15%" y="-10%" width="130%" height="120%"><feGaussianBlur stdDeviation="20"/></filter>
-<filter id="card-shadow" x="-35%" y="-50%" width="170%" height="200%" color-interpolation-filters="sRGB"><feDropShadow dx="2" dy="4" stdDeviation="10" flood-color="#000" flood-opacity=".333333"/></filter>
-<filter id="card-edge-halo" filterUnits="userSpaceOnUse" x="101" y="-35" width="285" height="170" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#fff" flood-opacity=".666667"/></filter>
-<filter id="card-edge-halo-gold" filterUnits="userSpaceOnUse" x="101" y="-35" width="285" height="170" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#ffd700" flood-opacity=".666667"/></filter>
-<filter id="section-glow" filterUnits="userSpaceOnUse" x="-35" y="-30" width="1270" height="110" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#fff" flood-opacity=".666667"/></filter>
-<filter id="icon-glow" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#fff" flood-opacity=".733333"/></filter>
+<filter id="card-shadow" x="-35%" y="-50%" width="170%" height="200%" color-interpolation-filters="sRGB"><feDropShadow result="phi-shadow-alpha" dx="2" dy="4" stdDeviation="10" flood-color="#000" flood-opacity=".333333"/></filter>
+<filter id="card-edge-halo" filterUnits="userSpaceOnUse" x="101" y="-35" width="285" height="170" color-interpolation-filters="sRGB"><feDropShadow result="phi-shadow-alpha" dx="0" dy="0" stdDeviation="10" flood-color="#fff" flood-opacity=".666667"/></filter>
+<filter id="card-edge-halo-gold" filterUnits="userSpaceOnUse" x="101" y="-35" width="285" height="170" color-interpolation-filters="sRGB"><feDropShadow result="phi-shadow-alpha" dx="0" dy="0" stdDeviation="10" flood-color="#ffd700" flood-opacity=".666667"/></filter>
+<filter id="section-glow" filterUnits="userSpaceOnUse" x="-35" y="-30" width="1270" height="110" color-interpolation-filters="sRGB"><feDropShadow result="phi-shadow-alpha" dx="0" dy="0" stdDeviation="10" flood-color="#fff" flood-opacity=".666667"/></filter>
+<filter id="icon-glow" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB"><feDropShadow result="phi-shadow-alpha" dx="0" dy="0" stdDeviation="10" flood-color="#fff" flood-opacity=".733333"/></filter>
 <style>
 text{{font-family:'{}','Microsoft YaHei',sans-serif;fill:#fff}} .player-name{{font-size:30px}} .meta{{font-size:14px}} .table{{font-size:15px;text-anchor:middle}} .challenge-level{{font-size:27px;text-anchor:middle}} .header-rks{{font-size:20px;fill:#111;text-anchor:middle}} .data-text{{font-size:13px}} .card-title{{font-size:15px;text-anchor:middle}} .score{{font-size:24px;text-anchor:middle}} .acc{{font-size:16px;text-anchor:middle}} .suggest{{font-family:'{}','Microsoft YaHei',sans-serif;font-size:12.5px;font-weight:400;text-anchor:middle}} .rank-tag{{font-size:12px;fill:#111;text-anchor:middle}} .diff-org{{font-size:12px;text-anchor:middle}} .diff-rks{{font-size:13px;text-anchor:middle}} .footer{{font-size:12px;fill:#c8ced1;text-anchor:end}} .overflow{{font-family:'Aldrich','{}',sans-serif;font-size:25px;font-style:italic;letter-spacing:2px;text-anchor:middle}}
 </style></defs>"##,
@@ -253,7 +293,7 @@ fn write_header(
     svg: &mut String,
     stats: &PlayerStats,
     palette: RankPalette,
-) -> Result<(), AppError> {
+) -> Result<f64, AppError> {
     let player_name =
         truncate_with_ellipsis(stats.player_name.as_deref().unwrap_or("Phigros Player"), 24);
     let update_text = (stats.update_time + Duration::hours(8))
@@ -385,7 +425,64 @@ fn write_header(
             counts.ez.p.to_string(),
         ],
         792.0,
-    )
+    )?;
+    Ok(data_right)
+}
+
+fn write_header_status(
+    svg: &mut String,
+    labels: &[impl AsRef<str>],
+    data_right: f64,
+) -> Result<(), AppError> {
+    use resvg::usvg::fontdb::{Family, Query};
+
+    // Phi-Plugin's spInfoBox lines up with the data box and uses the same 20px
+    // height and 6px slant, inset 4% from the player block's right edge.
+    const RIGHT: f64 = 660.0;
+    const PADDING: f64 = 20.8;
+    let fonts = super::resources::get_global_font_db();
+    let font = fonts.query(&Query { families: &[Family::Name(MAIN_FONT_NAME)], ..Default::default() });
+    let widths: Vec<f64> = font
+        .and_then(|id| fonts.with_face_data(id, |bytes, index| {
+            let face = ttf_parser::Face::parse(bytes, index).ok()?;
+            let units = f64::from(face.units_per_em());
+            Some(labels.iter().map(|label| {
+                label.as_ref().chars().map(|ch| {
+                    face.glyph_index(ch)
+                        .and_then(|glyph| face.glyph_hor_advance(glyph))
+                        .map_or(0.6, |advance| f64::from(advance) / units)
+                }).sum()
+            }).collect())
+        }).flatten())
+        .unwrap_or_else(|| labels.iter().map(|label| title_visual_width(label.as_ref())).collect());
+    let width_sum = widths.iter().sum::<f64>();
+    let padding_sum = PADDING * widths.len() as f64;
+    let font_size = ((RIGHT - data_right - 6.0 - padding_sum) / width_sum).min(16.0);
+    let mut left = RIGHT - (width_sum * font_size + padding_sum);
+
+    svg.push_str(
+        r##"<defs>
+<linearGradient id="phi-status-gradient" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#ff8080"/><stop offset=".5" stop-color="#ffd380"/><stop offset="1" stop-color="#ffff80"/></linearGradient>
+<filter id="phi-status-text-shadow"><feDropShadow dx="1" dy="1" stdDeviation="0" flood-color="#fff"/></filter>
+</defs>
+<g id="phi-player-status">
+"##,
+    );
+    for (label, width) in labels.iter().zip(widths) {
+        let right = left + width * font_size + PADDING;
+        let text_x = (left + right) / 2.0 - 0.8;
+        writeln!(
+            svg,
+            r##"<path d="M{top_left:.2} 133 H{right:.2} L{bottom_right:.2} 153 H{left:.2} Z" fill="url(#phi-status-gradient)"/><text x="{text_x:.2}" y="148" text-anchor="middle" style="font-size:{font_size:.2}px;fill:#000" filter="url(#phi-status-text-shadow)">{}</text>"##,
+            escape_xml(label.as_ref()),
+            top_left = left + 6.0,
+            bottom_right = right - 6.0,
+        )
+        .map_err(svg_fmt_error)?;
+        left = right;
+    }
+    svg.push_str("</g>\n");
+    Ok(())
 }
 
 fn write_record_row<T: AsRef<str>>(
@@ -415,6 +512,8 @@ fn write_card<S>(
     y: f64,
     is_ap_card: bool,
     p30_main: bool,
+    bp30_layout: bool,
+    avg_acc: Option<AvgAcc>,
     push_acc_map: Option<&HashMap<String, engine::PushAccHint, S>>,
     engine_records: &[engine::RksRecord],
     embed_images: bool,
@@ -498,12 +597,8 @@ where
         )
         .map_err(svg_fmt_error)?;
     }
-    if let Some(icon) = grade_icon_data_uri(grade) {
-        writeln!(
-            svg,
-            r##"<image href="{}" x="166.2" y="36.94" width="35.28" height="63" preserveAspectRatio="xMinYMin meet" filter="url(#icon-glow)"/>"##,
-            escape_xml(icon),
-        )
+    if grade_icon_data_uri(grade).is_some() {
+        writeln!(svg, r##"<use xlink:href="#phi-grade-{grade}"/>"##)
         .map_err(svg_fmt_error)?;
     } else {
         writeln!(
@@ -513,14 +608,18 @@ where
         )
         .map_err(svg_fmt_error)?;
     }
-    writeln!(
-        svg,
-        r##"<text x="268.5" y="58" class="score">{}</text><path d="M206 65 H339" stroke="#fff" stroke-width="2"/><text x="233.2" y="84" class="acc">{:.2}%</text><rect x="268.5" y="71" width="70.5" height="16" rx="8" fill="{push_fill}" fill-opacity=".94"/><circle cx="279" cy="79" r="2.8" fill="none" stroke="#fff" stroke-width="1.6"/><text x="308" y="82.6" class="suggest">{}</text></g>"##,
-        escape_xml(&score_text),
-        score.acc,
-        escape_xml(&push_text),
-    )
-    .map_err(svg_fmt_error)?;
+    if bp30_layout {
+        write_bp30_score_details(svg, &score_text, score.acc, &push_text, push_fill)?;
+    } else {
+        writeln!(
+            svg,
+            r##"<text x="268.5" y="58" class="score">{}</text><path d="M206 65 H339" stroke="#fff" stroke-width="2"/><text x="233.2" y="84" class="acc">{:.2}%</text><rect x="268.5" y="71" width="70.5" height="16" rx="8" fill="{push_fill}" fill-opacity=".94"/><circle cx="279" cy="79" r="2.8" fill="none" stroke="#fff" stroke-width="1.6"/><text x="308" y="82.6" class="suggest">{}</text></g>"##,
+            escape_xml(&score_text),
+            score.acc,
+            escape_xml(&push_text),
+        )
+        .map_err(svg_fmt_error)?;
+    }
 
     // The illustration uses the same full parallelogram clipping formula as
     // .clip-box: both the left and right edges slope by height*0.3.
@@ -542,11 +641,120 @@ where
     // parallelograms; their negative margin mirrors the HTML positioning.
     writeln!(
         svg,
-        r##"<path d="M1.08 0 H28.8 L24.12 15.6 H-3.6 Z" fill="#fff"/><text x="12.6" y="12" class="rank-tag">{}</text><path d="M-14.004 68.68 H36 L26.604 100 H-23.4 Z" fill="{difficulty_fill}"/><text x="6.3" y="82.5" class="diff-org">{} {:.1}</text><text x="6.3" y="97" class="diff-rks">{:.2}</text></g></g>"##,
+        r##"<path d="M1.08 0 H28.8 L24.12 15.6 H-3.6 Z" fill="#fff"/><text x="12.6" y="12" class="rank-tag">{}</text><path d="M-14.004 68.68 H36 L26.604 100 H-23.4 Z" fill="{difficulty_fill}"/><text x="6.3" y="82.5" class="diff-org">{} {:.1}</text><text x="6.3" y="97" class="diff-rks">{:.2}</text></g>"##,
         escape_xml(&rank_label),
         escape_xml(&difficulty),
         score.difficulty_value,
         score.rks,
+    )
+    .map_err(svg_fmt_error)?;
+    if let Some(avg_acc) = avg_acc {
+        write_avg_acc(svg, score.acc, avg_acc)?;
+    }
+    writeln!(svg, "</g>").map_err(svg_fmt_error)
+}
+
+fn write_bp30_score_details(
+    svg: &mut String,
+    score: &str,
+    acc: f64,
+    push_text: &str,
+    push_fill: &str,
+) -> Result<(), AppError> {
+    use resvg::usvg::fontdb::{Family, Query};
+    use suggest_font::{FONT_SIZE, SuggestFont};
+
+    const PILL_X: f64 = 268.515625;
+    const PILL_WIDTH: f64 = 70.546875;
+    const TIP_SIZE: f64 = 9.0;
+    const TIP_MARGIN: f64 = 3.0;
+    let font_and_width = SuggestFont::bundled()
+        .and_then(|font| font.measure(push_text).map(|width| (font, width)));
+    let text_width = font_and_width.map_or_else(
+        || {
+            // Keep text renderable if the runtime is missing the bundled face.
+            let fonts = super::resources::get_global_font_db();
+            let width = fonts
+                .query(&Query {
+                    families: &[
+                        Family::Name(MAIN_FONT_NAME),
+                        Family::Name("Microsoft YaHei"),
+                        Family::SansSerif,
+                    ],
+                    weight: resvg::usvg::fontdb::Weight::BOLD,
+                    ..Default::default()
+                })
+                .and_then(|id| {
+                    fonts
+                        .with_face_data(id, |bytes, index| {
+                            let face = ttf_parser::Face::parse(bytes, index).ok()?;
+                            let units = f64::from(face.units_per_em());
+                            Some(push_text.chars().map(|ch| {
+                                face.glyph_index(ch)
+                                    .and_then(|glyph| face.glyph_hor_advance(glyph))
+                                    .map_or(0.6, |advance| f64::from(advance) / units)
+                            }).sum::<f64>())
+                        })
+                        .flatten()
+                })
+                .unwrap_or_else(|| title_visual_width(push_text));
+            width * FONT_SIZE
+        },
+        |(_, width)| width,
+    );
+    // .suggest has no padding. Its two children have three space-evenly gaps.
+    let tip_width = TIP_SIZE + 2.0 * TIP_MARGIN;
+    let gap = ((PILL_WIDTH - tip_width - text_width) / 3.0).max(0.0);
+    let tip_x = PILL_X + gap + TIP_MARGIN + TIP_SIZE / 2.0;
+    let text_x = PILL_X + 2.0 * gap + tip_width;
+
+    write!(
+        svg,
+        r##"<text x="268.52" y="54.5" class="score">{}</text><path d="M201.5 64.5 H335.55" stroke="#fff" stroke-width="2"/><text x="233.24" y="84" class="acc">{acc:.2}%</text><rect x="{PILL_X:.2}" y="70.5" width="{PILL_WIDTH:.2}" height="15" rx="7.5" fill="{push_fill}" fill-opacity=".94"/><circle cx="{tip_x:.2}" cy="78" r="3.5" fill="none" stroke="#fff" stroke-width="2"/>"##,
+        escape_xml(score),
+    )
+    .map_err(svg_fmt_error)?;
+    if let Some((font, _)) = font_and_width {
+        font.write_label(svg, text_x, push_text)?;
+    } else {
+        write!(
+            svg,
+            r##"<text x="{text_x:.2}" y="83" class="suggest" style="font-size:{FONT_SIZE}px;font-weight:700;font-synthesis:none;text-anchor:start" stroke="#fff" stroke-width=".5" stroke-linejoin="round" paint-order="stroke">{}</text>"##,
+            escape_xml(push_text),
+        )
+        .map_err(svg_fmt_error)?;
+    }
+    svg.push_str("</g>\n");
+    Ok(())
+}
+
+fn write_avg_acc(svg: &mut String, player_acc: f64, avg: AvgAcc) -> Result<(), AppError> {
+    // The type, color and 17 px slanted strip follow Phi-Plugin's b19.css.
+    let (kind, background, opacity, accent, rotation) = match (avg.stronger_band, player_acc < avg.acc) {
+        (false, true) => ("lower", "#6e002e", 0.675, "#ff667d", 180),
+        (false, false) => ("higher", "#9b8400", 0.478, "#ffff66", 0),
+        (true, true) => ("hyper", "#00b0f0", 0.302, "#00b0f0", 90),
+        (true, false) => ("finished", "#00f044", 0.302, "#00f044", 0),
+    };
+    let text = format!("Avg: {:.4}%", avg.acc);
+    let width = 29.0 + text.len() as f64 * 7.1;
+    writeln!(
+        svg,
+        r##"<g class="phi-avg-acc {kind}" transform="translate(28.5 -14)">
+<path d="M5.1 0 H{width:.1} L{right:.1} 17 H0 Z" fill="{background}" fill-opacity="{opacity}"/>
+<path d="M5.1 0 H8 L2.9 17 H0 Z" fill="{accent}"/>
+<text x="21" y="12.5" font-size="12" style="font-family:'{PHI_PLUGIN_FONT_NAME}','{MAIN_FONT_NAME}',sans-serif">{text}</text>"##,
+        right = width - 5.1,
+    )
+    .map_err(svg_fmt_error)?;
+    let icon = if kind == "finished" {
+        "M10.8 8.8 L13.6 11.2 L18.5 6"
+    } else {
+        "M11.2 8 L14.5 4.7 L17.8 8 M11.2 11.2 L14.5 7.9 L17.8 11.2"
+    };
+    writeln!(
+        svg,
+        r##"<path d="{icon}" transform="rotate({rotation} 14.5 8.5)" fill="none" stroke="{accent}" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/></g>"##,
     )
     .map_err(svg_fmt_error)
 }
@@ -564,19 +772,19 @@ fn write_section_divider(svg: &mut String, y: f64, title: &str) -> Result<(), Ap
         let mut x = start;
         for index in 0..6 {
             let width = widths[if reverse { 5 - index } else { index }];
-            writeln!(svg, r##"<path d="M{:.3} 22 H{:.3} L{:.3} 37 H{:.3} Z" fill="#fff"/>"##,
+            writeln!(svg, r##"<path d="M{:.3} 7.5 H{:.3} L{:.3} 22.5 H{:.3} Z" fill="#fff"/>"##,
                 x + 5.5, x + width, x + width - 5.5, x).map_err(svg_fmt_error)?;
             x += width;
         }
     }
-    // Original baselines are 23/24 px below the row top (14.5 here).
+    // Original baselines are 23/24 px below the row top.
     // Synthesize the browser's italic shear explicitly; resvg does not do it.
     if analysis {
-        writeln!(svg, r##"<g class="phi-analysis-heading" transform="matrix(1 0 -.25 1 600 38.5)">
+        writeln!(svg, r##"<g class="phi-analysis-heading" transform="matrix(1 0 -.25 1 600 24)">
 <text x="-79.889" y="0" font-size="25" style="font-family:Aldrich;font-style:normal;text-anchor:start;letter-spacing:0">B30</text>
 <text x="-20.111" y="0" font-size="25" style="font-family:{PHI_PLUGIN_FONT_NAME};font-style:normal;text-anchor:start;letter-spacing:0">数据分析</text></g></g>"##).map_err(svg_fmt_error)
     } else {
-        writeln!(svg, r##"<text x="-77" y="0" class="overflow" transform="matrix(1 0 -.25 1 600 37.5)" style="font-family:Aldrich;font-style:normal;text-anchor:start;letter-spacing:0">{}</text></g>"##,
+        writeln!(svg, r##"<text x="-77" y="0" class="overflow" transform="matrix(1 0 -.25 1 600 23)" style="font-family:Aldrich;font-style:normal;text-anchor:start;letter-spacing:0">{}</text></g>"##,
             escape_xml(title)).map_err(svg_fmt_error)
     }
 }

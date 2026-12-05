@@ -134,12 +134,13 @@ pub async fn render_bn_user(
 
     // 解析成绩、排序、推分与统计属于 CPU 密集任务：移出 Tokio worker，避免影响吞吐与尾延迟。
     let UserBnComputeOutput {
-        records,
+        mut records,
         push_acc_map,
         exact_rks,
         ap_top_3_avg,
         best_27_avg,
         ap_top_3_scores,
+        save_fc_candidates,
     } = {
         let song_catalog = state.song_catalog.snapshot();
         let join = tokio::task::spawn_blocking(move || {
@@ -163,6 +164,7 @@ pub async fn render_bn_user(
     let (owner, _) = super::context::derive_image_user_identity(&auth, &bearer_state)?;
     let parsed =
         super::save_flow::decrypt_image_save_from_meta(meta, chart_constants, owner.as_deref(), auth.taptap_version.as_deref()).await?;
+    user_bn_compute::restore_custom_fc_from_save(&mut records, &save_fc_candidates, &parsed.game_record);
     let player_avatar = parsed
         .user
         .as_ref()
@@ -246,6 +248,11 @@ pub async fn render_bn_user(
         custom_footer_text: footer_text,
         is_user_generated: explicit || custom,
     };
+    let avg_acc = if custom && image_title == "B30" && q.template.as_deref() == Some("phi-plugin") {
+        super::avg_acc::load_avg_acc(state.stats_storage.as_deref(), exact_rks, &records).await
+    } else {
+        Vec::new()
+    };
 
     let output = ImageOutputCacheSpec::from_query(&q, false);
     let fmt_code = output.fmt_code;
@@ -257,7 +264,7 @@ pub async fn render_bn_user(
     let svg_options = SvgRenderOptions::from_query(public_illustration_base_url, &q);
     let records_for_sig = records.clone();
     let svg = spawn_blocking_svg_generation(&render_permit, move || {
-        renderer::generate_svg_string(
+        renderer::generate_svg_string_with_avg_acc(
             &records,
             &stats,
             Some(&push_acc_map),
@@ -265,6 +272,9 @@ pub async fn render_bn_user(
             false,
             svg_options.public_base_url(),
             svg_options.template_id(),
+            &avg_acc,
+            &[],
+            false,
         )
     })
     .await?;

@@ -23,7 +23,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 class PhiApiClient(
@@ -144,34 +143,104 @@ class PhiApiClient(
             .header("Authorization", "Bearer $accessToken").get().build(),
     )
 
-    suspend fun createMusicGame(accessToken: String, kind: String, mode: String, songCount: Int = 10, maxPlayers: Int = 8): MusicGameStatus = executeJson(
+    suspend fun checkinTimeLeaderboard(accessToken: String): CheckinTimeLeaderboard = executeJson(
+        Request.Builder().url(url("api/v2/checkin/leaderboard?sort=time"))
+            .header("Authorization", "Bearer $accessToken").get().build(),
+    )
+
+    internal suspend fun bpRoom(token: String, code: String, operation: String, body: kotlinx.serialization.json.JsonObject?): BpRoom {
+        require(code.isEmpty() || code.matches(Regex("[0-9]{6}"))) { "请输入六位加入码" }
+        val path = "api/v2/bp/rooms" + (if (code.isEmpty()) "" else "/$code") + operation
+        val request = Request.Builder().url(url(path)).header("Authorization", "Bearer $token")
+        if (body != null) request.post(body.toString().toRequestBody(jsonMediaType))
+        return executeMusicGameJson(request.build())
+    }
+
+    suspend fun createMusicGame(accessToken: String, kind: String, mode: String, songCount: Int = 10, maxPlayers: Int = 8, scopes: List<String> = emptyList()): MusicGameStatus = executeMusicGameJson(
         Request.Builder().url(url("api/v2/games/music")).header("Authorization", "Bearer $accessToken")
-            .post(buildJsonObject { put("kind", kind); put("mode", mode); if (kind == "guess") put("waitForArtwork", true); if (mode != "public") { put("songCount", songCount); put("maxPlayers", maxPlayers) } }.toString().toRequestBody(jsonMediaType)).build(),
+            .post(buildJsonObject {
+                put("kind", kind)
+                put("mode", mode)
+                if (kind == "guess") {
+                    put("waitForArtwork", true)
+                    if (scopes.isNotEmpty()) put("scopes", buildJsonArray { scopes.forEach { add(it) } })
+                }
+                if (mode == "room") put("rematchEnabled", true)
+                if (mode != "public") {
+                    put("songCount", songCount)
+                    put("maxPlayers", maxPlayers)
+                }
+            }.toString().toRequestBody(jsonMediaType)).build(),
     )
 
     suspend fun joinMusicGame(token:String,code:String):MusicGameStatus {
         require(code.length==6 && code.all { it in '0'..'9' }) { "请输入 6 位房间号" }
-        return executeJson(Request.Builder().url(url("api/v2/games/music/join/$code")).header("Authorization","Bearer $token").post("{\"waitForArtwork\":true}".toRequestBody(jsonMediaType)).build())
+        return executeMusicGameJson(Request.Builder().url(url("api/v2/games/music/join/$code"))
+            .header("Authorization", "Bearer $token")
+            .post("{\"waitForArtwork\":true,\"rematchEnabled\":true}".toRequestBody(jsonMediaType)).build())
     }
-    suspend fun fetchMusicGameLeaderboard(token:String,kind:String,board:String,count:Int):MusicGameLeaderboard = executeJson(
+    suspend fun fetchMusicGameScopes(token: String): List<MusicGameScope> = executeMusicGameJson(
+        Request.Builder().url(url("api/v2/games/music/scopes")).header("Authorization", "Bearer $token").get().build(),
+    )
+    suspend fun fetchMusicGameLeaderboard(token:String,kind:String,board:String,count:Int):MusicGameLeaderboard = executeMusicGameJson(
         Request.Builder().url(url("api/v2/games/music/leaderboard?kind=$kind&board=$board&songCount=$count")).header("Authorization","Bearer $token").get().build())
 
-    suspend fun fetchMusicGame(accessToken: String, id: String): MusicGameStatus = executeJson(
+    suspend fun fetchMusicGame(accessToken: String, id: String): MusicGameStatus = executeMusicGameJson(
         Request.Builder().url(url("api/v2/games/music/$id")).header("Authorization", "Bearer $accessToken").get().build(),
     )
 
-    suspend fun musicGameAction(accessToken: String, id: String, action: String, text: String = "", slot: Int? = null): MusicGameStatus = executeJson(
+    suspend fun musicGameAction(
+        accessToken: String, id: String, action: String, text: String = "", slot: Int? = null,
+        expectedRound: Int? = null, expectedMatch: Int? = null, songCount: Int? = null,
+    ): MusicGameStatus = executeMusicGameJson(
         Request.Builder().url(url("api/v2/games/music/$id/action")).header("Authorization", "Bearer $accessToken")
-            .post(buildJsonObject { put("action", action); put("text", text); slot?.let { put("slot", it) } }
+            .post(buildJsonObject {
+                put("action", action)
+                put("text", text)
+                slot?.let { put("slot", it) }
+                expectedRound?.let { put("expectedRound", it) }
+                expectedMatch?.let { put("expectedMatch", it) }
+                songCount?.let { put("songCount", it) }
+            }
                 .toString().toRequestBody(jsonMediaType)).build(),
     )
 
-    suspend fun fetchMusicGameArtwork(accessToken: String, id: String): ByteArray = executeGameArtwork(
-        Request.Builder().url(url("api/v2/games/music/$id/artwork")).header("Authorization", "Bearer $accessToken").get().build(),
+    // Game mutations are never automatically replayed after an ambiguous network failure.
+    private suspend inline fun <reified T> executeMusicGameJson(request: Request): T =
+        json.decodeFromString(executeMusicGameBytes(request).decodeToString())
+
+    private suspend fun executeMusicGameBytes(request: Request): ByteArray = suspendCancellableCoroutine { continuation ->
+        val call = gameArtworkClient.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, error: IOException) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+            }
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val result = runCatching {
+                    response.use {
+                        val bytes = it.body?.bytes() ?: ByteArray(0)
+                        if (!it.isSuccessful) {
+                            if (it.code == 403) moderationRefreshEvents.tryEmit(Unit)
+                            val detail = runCatching { json.decodeFromString<ProblemDetails>(bytes.decodeToString()) }.getOrNull()
+                            throw ApiException(it.code, detail?.detail ?: detail?.message ?: detail?.title ?: "服务器返回 HTTP ${it.code}")
+                        }
+                        bytes
+                    }
+                }
+                if (continuation.isActive) continuation.resumeWith(result)
+            }
+        })
+    }
+
+    suspend fun fetchMusicGameArtwork(accessToken: String, id: String, expectedMatch: Int? = null): ByteArray = executeGameArtwork(
+        Request.Builder().url(url("api/v2/games/music/$id/artwork" + (expectedMatch?.let { "?expectedMatch=$it" } ?: "")))
+            .header("Authorization", "Bearer $accessToken").get().build(),
     )
-    suspend fun fetchMusicGameArtworkSource(accessToken:String,id:String,round:Int):ByteArray=executeGameArtwork(
-        Request.Builder().url(url("api/v2/games/music/$id/artwork?source=full&round=$round"))
-            .header("Authorization","Bearer $accessToken").get().build(),
+    suspend fun fetchMusicGameArtworkSource(accessToken: String, id: String, round: Int, expectedMatch: Int? = null): ByteArray = executeGameArtwork(
+        Request.Builder().url(url("api/v2/games/music/$id/artwork?source=full&round=$round" +
+            (expectedMatch?.let { "&expectedMatch=$it" } ?: "")))
+            .header("Authorization", "Bearer $accessToken").get().build(),
     )
 
     private suspend fun executeGameArtwork(request: Request): ByteArray {
@@ -352,36 +421,34 @@ class PhiApiClient(
         )
     }
 
-    suspend fun fetchLeaderboard(accessToken: String): LeaderboardResponse {
-        val entries = ArrayList<LeaderboardEntry>(PLAYER_LEADERBOARD_LIMIT)
-        var total = 0
-        var cursor: String? = null
-        while (entries.size < PLAYER_LEADERBOARD_LIMIT) {
-            // 现有服务每页最多 1000 条；新版游标优先，旧版通过 offset 继续读取。
-            val requestUrl = url("api/v2/leaderboard/rks/top").toHttpUrlOrNull()
-                ?.newBuilder()
-                ?.addQueryParameter("limit", minOf(1000, PLAYER_LEADERBOARD_LIMIT - entries.size).toString())
-                ?.addQueryParameter("lite", "true")
-                ?.apply {
-                    if (cursor != null) addQueryParameter("cursor", cursor)
-                    else if (entries.isNotEmpty()) addQueryParameter("offset", entries.size.toString())
-                }
-                ?.build()
-                ?: throw IOException("排行榜接口地址无效")
-            val page = executeJson<LeaderboardResponse>(
-                Request.Builder()
-                    .url(requestUrl)
-                    .header("Authorization", "Bearer $accessToken")
-                    .get()
-                    .build(),
-            )
-            total = page.total
-            if (page.items.isEmpty()) break
-            entries.addAll(page.items.take(PLAYER_LEADERBOARD_LIMIT - entries.size))
-            if (entries.size >= total) break
-            cursor = page.nextCursor?.takeIf(String::isNotBlank)
+    suspend fun fetchLeaderboard(
+        accessToken: String,
+        offset: Int = 0,
+        cursor: String? = null,
+        pageSize: Int = PLAYER_LEADERBOARD_FIRST_PAGE_SIZE,
+    ): LeaderboardResponse {
+        require(offset in 0 until PLAYER_LEADERBOARD_LIMIT)
+        require(pageSize in 1..1000)
+        val limit = minOf(pageSize, PLAYER_LEADERBOARD_LIMIT - offset)
+        val requestUrl = url("api/v2/leaderboard/rks/top").toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("limit", limit.toString())
+            ?.addQueryParameter("lite", "true")
+            ?.apply {
+                if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
+                else if (offset > 0) addQueryParameter("offset", offset.toString())
+            }
+            ?.build()
+            ?: throw IOException("排行榜接口地址无效")
+        val request = Request.Builder()
+            .url(requestUrl)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        return withContext(Dispatchers.Default) {
+            val page = executeJson<LeaderboardResponse>(request)
+            page.copy(items = page.items.take(limit))
         }
-        return LeaderboardResponse(items = entries, total = total)
     }
 
     suspend fun fetchLeaderboardMe(accessToken: String): LeaderboardMe = executeJson(
@@ -502,6 +569,7 @@ class PhiApiClient(
                         put("difficulty", item.difficulty)
                         put("acc", item.accuracy)
                         item.score?.let { put("score", it) }
+                        item.isFullCombo?.let { put("isFullCombo", it) }
                     })
                 }
             })
@@ -722,79 +790,24 @@ class PhiApiClient(
             .build(),
     )
 
+    suspend fun fetchAppSponsors(): AppSponsors = executeJson(
+        Request.Builder().url(url("api/v2/app/sponsors")).header("Cache-Control", "no-cache").get().build(),
+    )
+
+    suspend fun sponsorSettings(accessToken: String, visible: Boolean? = null): SponsorSettings = executeJson(
+        Request.Builder().url(url("api/v2/app/sponsors/me"))
+            .header("Authorization", "Bearer $accessToken")
+            .apply { if (visible == null) get() else put("{\"showGoldNickname\":$visible}".toRequestBody(jsonMediaType)) }
+            .build(),
+    )
+
+    private val updateDownloader by lazy { AppUpdateDownloader(baseUrl, client) }
+
     suspend fun downloadAppUpdate(
         update: AppUpdateManifest,
         destination: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): File = withContext(Dispatchers.IO) {
-        val base = baseUrl.toHttpUrlOrNull() ?: throw IOException("更新服务器地址无效")
-        val downloadUrl = update.apkUrl.toHttpUrlOrNull() ?: throw IOException("安装包下载地址无效")
-        if (!downloadUrl.isHttps || downloadUrl.host != base.host) {
-            throw SecurityException("安装包必须来自官方 HTTPS 更新服务器")
-        }
-        val expectedHash = update.sha256.trim().lowercase()
-        if (!expectedHash.matches(Regex("[0-9a-f]{64}"))) {
-            throw SecurityException("服务器返回的安装包校验值无效")
-        }
-
-        destination.parentFile?.mkdirs()
-        val temp = File(destination.parentFile, "${destination.name}.download")
-        var lastError: IOException? = null
-        repeat(MAX_NETWORK_ATTEMPTS) { attempt ->
-            temp.delete()
-            try {
-                client.newCall(Request.Builder().url(downloadUrl).get().build()).execute().use { response ->
-                    if (!response.isSuccessful) throw ApiException(response.code, "安装包下载失败：HTTP ${response.code}")
-                    val finalUrl = response.request.url
-                    if (!finalUrl.isHttps || finalUrl.host != base.host) {
-                        throw SecurityException("安装包下载被重定向到非官方服务器")
-                    }
-                    val body = response.body ?: throw IOException("服务器未返回安装包内容")
-                    val totalBytes = body.contentLength()
-                    if (totalBytes > 200L * 1024L * 1024L) throw IOException("安装包大小异常")
-                    if (update.sizeBytes != null && totalBytes >= 0 && update.sizeBytes != totalBytes) {
-                        throw IOException("安装包大小与更新清单不一致")
-                    }
-
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var downloadedBytes = 0L
-                    onProgress(0L, totalBytes)
-                    body.byteStream().use { input ->
-                        temp.outputStream().buffered().use { output ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                output.write(buffer, 0, count)
-                                digest.update(buffer, 0, count)
-                                downloadedBytes += count
-                                onProgress(downloadedBytes, totalBytes)
-                            }
-                        }
-                    }
-                    if (update.sizeBytes != null && downloadedBytes != update.sizeBytes) {
-                        throw IOException("安装包下载不完整")
-                    }
-                    val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (actualHash != expectedHash) throw SecurityException("安装包 SHA-256 校验失败")
-                }
-                destination.delete()
-                if (!temp.renameTo(destination)) {
-                    temp.copyTo(destination, overwrite = true)
-                    temp.delete()
-                }
-                return@withContext destination
-            } catch (error: IOException) {
-                temp.delete()
-                lastError = error
-                if (attempt < MAX_NETWORK_ATTEMPTS - 1) delay(retryDelay(attempt))
-            } catch (error: Throwable) {
-                temp.delete()
-                throw error
-            }
-        }
-        throw finalNetworkError("安装包下载", lastError)
-    }
+    ): File = updateDownloader.download(update, destination, onProgress)
 
     internal suspend fun renderComprehensiveAnalysis(token: String, analysis: ComprehensiveAnalysis): ByteArray {
         val encode = { value: String -> java.net.URLEncoder.encode(value, "UTF-8") }

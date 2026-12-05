@@ -204,6 +204,7 @@ fn media_url(name: &str) -> String {
 fn comment_from_record(
     record: SuggestionCommentRecord,
     viewer_user_hash: &str,
+    badges: &std::collections::HashSet<String>,
 ) -> SuggestionComment {
     let can_delete = record.user_hash == viewer_user_hash;
     SuggestionComment {
@@ -215,6 +216,7 @@ fn comment_from_record(
             .filter(|name| !name.trim().is_empty())
             .map(media_url),
         author: SuggestionAuthor {
+            sponsor_highlight: badges.contains(&record.user_hash),
             nickname: record.nickname,
             avatar: record.avatar,
             challenge_mode_rank: record.challenge_mode_rank,
@@ -234,17 +236,21 @@ async fn post_from_record(
         return Err(AppError::Search(SearchError::NotFound));
     }
     let can_delete = record.user_hash == viewer_user_hash;
-    let comments = storage
-        .suggestion_comments(&record.id)
-        .await?
+    let records = storage.suggestion_comments(&record.id).await?;
+    let badges = crate::features::app_sponsors::public_sponsor_highlights(
+        &storage.pool,
+        std::iter::once(record.user_hash.as_str()).chain(records.iter().map(|row| row.user_hash.as_str())),
+    ).await?;
+    let comments = records
         .into_iter()
-        .map(|comment| comment_from_record(comment, viewer_user_hash))
+        .map(|comment| comment_from_record(comment, viewer_user_hash, &badges))
         .collect();
     Ok(SuggestionPost {
         id: record.id,
         description: record.description,
         image_url: media_url(&record.image_name),
         author: SuggestionAuthor {
+            sponsor_highlight: badges.contains(&record.user_hash),
             nickname: record.nickname,
             avatar: record.avatar,
             challenge_mode_rank: record.challenge_mode_rank,

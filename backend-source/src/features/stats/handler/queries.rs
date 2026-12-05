@@ -477,7 +477,7 @@ pub(super) async fn query_daily_http(
     end: NaiveDate,
     route: Option<&str>,
     method: Option<&str>,
-    top_per_day: i64,
+    top_per_day: Option<i64>,
 ) -> Result<(Vec<DailyHttpTotalRow>, Vec<DailyHttpRouteRow>), AppError> {
     let start_utc = parse_date_bound_utc(&start.to_string(), tz, false)?;
     let end_utc = parse_date_bound_utc(&end.to_string(), tz, true)?;
@@ -490,6 +490,7 @@ pub(super) async fn query_daily_http(
         let modifier = sqlite_minutes_modifier(off_min);
         let modifier_ref = modifier.as_str();
         let routes_fut = async {
+            let Some(top_per_day) = top_per_day else { return Ok(Vec::new()) };
             storage
                 .query_daily_http_routes_with_offset(
                     modifier_ref,
@@ -554,6 +555,7 @@ pub(super) async fn query_daily_http(
             let day_start = parse_date_bound_utc(&cur.to_string(), tz, false)?;
             let day_end = parse_date_bound_utc(&cur.to_string(), tz, true)?;
             let routes_fut = async {
+                let Some(top_per_day) = top_per_day else { return Ok(Vec::new()) };
                 if top_per_day > 0 {
                     storage
                         .query_daily_http_route_slice_top(

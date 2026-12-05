@@ -10,12 +10,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,15 +28,31 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.plcliangpicup.phigrosscore.data.*
 import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+private enum class CheckinRankTab(val label: String) {
+    TOTAL("累计签到"),
+    TIME("签到时间"),
+}
+
+private val checkinZone = ZoneId.of("Asia/Shanghai")
+private val checkinTimeFormat = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(checkinZone)
 
 @Composable
 internal fun CheckinEntry(state: AppUiState, onClick: () -> Unit) {
@@ -60,11 +78,18 @@ internal fun CheckinEntry(state: AppUiState, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun CheckinScreen(state: AppUiState, onCheckin: (String, Boolean) -> Unit, onRanks: () -> Unit) {
+internal fun CheckinScreen(
+    state: AppUiState,
+    onCheckin: (String, Boolean) -> Unit,
+    onRanks: () -> Unit,
+    onTimeRanks: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var month by remember { mutableStateOf(state.checkin?.month ?: YearMonth.now(ZoneId.of("Asia/Shanghai")).toString()) }
-    var rankVisible by remember { mutableStateOf(false) }
+    var rankTab by rememberSaveable { mutableStateOf<CheckinRankTab?>(null) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    var rankDate by remember(rankTab, lifecycle) { mutableStateOf(LocalDate.now(checkinZone).toString()) }
     var image by remember(state.checkin?.today) { mutableStateOf<File?>(null) }
     var imageError by remember(state.checkin?.today) { mutableStateOf<String?>(null) }
     var generating by remember { mutableStateOf(false) }
@@ -72,6 +97,19 @@ internal fun CheckinScreen(state: AppUiState, onCheckin: (String, Boolean) -> Un
     var preview by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val today = state.checkin?.today
+    LaunchedEffect(rankTab) {
+        if (rankTab == CheckinRankTab.TOTAL) onRanks()
+    }
+    LaunchedEffect(rankTab, lifecycle, today?.date) {
+        if (rankTab != CheckinRankTab.TIME || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        while (true) {
+            val now = ZonedDateTime.now(checkinZone)
+            rankDate = now.toLocalDate().toString()
+            onTimeRanks()
+            val midnight = now.toLocalDate().plusDays(1).atStartOfDay(checkinZone)
+            delay(Duration.between(now, midnight).toMillis().coerceAtLeast(1L))
+        }
+    }
     LaunchedEffect(Unit) { onCheckin(month, false) }
     LaunchedEffect(state.checkin?.month) { state.checkin?.month?.let { month = it } }
     LaunchedEffect(today, retry) {
@@ -122,6 +160,7 @@ internal fun CheckinScreen(state: AppUiState, onCheckin: (String, Boolean) -> Un
                     val color = when { today.luck >= 85 -> Color(0xFFD49B00);today.luck>=50 -> MaterialTheme.colorScheme.onSurface;else -> AppTextMuted }
                     Text("Coin + ${today.coin}  ·  今日幸运值 ${today.luck}",fontWeight=FontWeight.SemiBold)
                     Text(checkinLuckText(today.luck),color=color)
+                    state.checkin?.dailyOrder?.let { order -> Text("你是今天第 ${order} 个签到的") }
                 }
                 Button(onClick={onCheckin(YearMonth.now(ZoneId.of("Asia/Shanghai")).toString(),true)},enabled=state.hasStoredSessionToken && !state.checkinLoading && today==null,modifier=Modifier.fillMaxWidth()) {
                     if(state.checkinLoading) { CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp);Spacer(Modifier.width(8.dp)) }
@@ -178,21 +217,71 @@ internal fun CheckinScreen(state: AppUiState, onCheckin: (String, Boolean) -> Un
             }
         }
         item {
-            OutlinedButton(onClick={rankVisible=!rankVisible;if(rankVisible) onRanks()},modifier=Modifier.fillMaxWidth()) {Text(if(rankVisible) "收起累计签到排行榜" else "累计签到排行榜")}
+            OutlinedButton(
+                onClick = { rankTab = if (rankTab == null) CheckinRankTab.TOTAL else null },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (rankTab == null) "签到排行榜" else "收起签到排行榜")
+            }
         }
-        if(rankVisible) {
+        if (rankTab != null) item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CheckinRankTab.entries.forEach { tab ->
+                    FilterChip(selected = rankTab == tab, onClick = { rankTab = tab }, label = { Text(tab.label) })
+                }
+            }
+        }
+        if (rankTab == CheckinRankTab.TOTAL) {
             item {Text("累计天数前 100 名 · 同天数按达成日期排序\n未公开资料的用户以匿名显示",style=MaterialTheme.typography.bodySmall,color=AppTextMuted)}
             if(state.checkinRanks.isEmpty()) item { Text("暂无排行数据，可稍后重试",color=AppTextMuted) }
-            items(state.checkinRanks.size) {index ->
-                val row=state.checkinRanks[index]
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(AppSurface).padding(16.dp),horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                    Text("${row.rank}",color=MaterialTheme.colorScheme.primary)
-                    Text(row.nickname,Modifier.weight(1f));Text("${row.totalDays} 天",fontWeight=FontWeight.SemiBold)
+            items(state.checkinRanks, key = { "total-${it.rank}" }) { row ->
+                CheckinRankRow(row.rank.toString(), row.nickname, "${row.totalDays} 天", row.sponsorHighlight)
+            }
+        }
+        if (rankTab == CheckinRankTab.TIME) {
+            val board = state.checkinTimeLeaderboard?.takeIf { it.serverDate == rankDate }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(rankDate, color = AppTextMuted)
+                    TextButton(onClick = onTimeRanks, enabled = !state.checkinTimeRanksLoading) {
+                        Text(if (state.checkinTimeRanksError == null) "刷新" else "重试")
+                    }
                 }
+            }
+            val error = state.checkinTimeRanksError
+            when {
+                error != null -> item { Text(error, color = MaterialTheme.colorScheme.error) }
+                board == null && state.checkinTimeRanksLoading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                board?.items?.isEmpty() == true -> item { Text("今天暂无签到记录", color = AppTextMuted) }
+            }
+            items(board?.items.orEmpty(), key = { "time-${it.rank}" }) { row ->
+                CheckinRankRow(
+                    row.rank.toString(),
+                    row.nickname,
+                    checkinTimeFormat.format(Instant.ofEpochSecond(row.checkedInAt)),
+                    row.sponsorHighlight,
+                )
             }
         }
     }
     if (preview) image?.let {
         ZoomableB30ImageDialog(it, onDismiss = { preview = false }, contentDescription = "每日签到图片")
+    }
+}
+
+@Composable
+private fun CheckinRankRow(rank: String, nickname: String, value: String, sponsorHighlight: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(AppSurface).padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(rank, color = AppAccent)
+        SponsorNickname(nickname, sponsorHighlight, Modifier.weight(1f))
+        Text(value, fontWeight = FontWeight.SemiBold)
     }
 }

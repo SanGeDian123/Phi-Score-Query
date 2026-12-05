@@ -8,7 +8,9 @@ import java.util.Locale
 class CustomRankingImportTest {
     @Test
     fun `B30 imports actual scores and complete Best33 even when AP3 is weaker`() {
-        val best = List(40) { record("best-$it", 18.0 - it * .05, 99.0, 987654 - it) }
+        val best = List(40) {
+            record("best-$it", 18.0 - it * .05, 99.0, 987654 - it).copy(isFullCombo = it != 1)
+        }
         val ap = List(3) { record("ap-$it", 12.0 - it * .1) }
         val records = best + ap
         val original = RksCalculatorDraft(p30Values = List(36) { "17.5" })
@@ -24,6 +26,8 @@ class CustomRankingImportTest {
         assertEquals(best.take(33).map { it.songId }, resolved.drop(3).map { it.songId })
         assertEquals(best[0].score, submitted[3].score)
         assertEquals(best[0].accuracy, submitted[3].accuracy, 0.0)
+        assertEquals(true, submitted[3].isFullCombo)
+        assertEquals(false, submitted[4].isFullCombo)
         val expected = (ap.sumOf { it.rks } + best.take(27).sumOf { it.rks }) / 30.0
         assertEquals(expected, composite(resolved, "b30"), 1e-8)
     }
@@ -103,6 +107,7 @@ class CustomRankingImportTest {
             assertEquals("18.4", restored.customB30Charts[3].chartConstant)
             assertEquals("99.12345679", restored.customB30Charts[3].accuracy)
             assertEquals("987654", restored.customB30Charts[3].score)
+            assertEquals(true, restored.customB30Charts[3].isFullCombo)
             assertEquals(imported, restored)
         } finally {
             Locale.setDefault(previous)

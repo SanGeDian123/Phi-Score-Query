@@ -16,6 +16,7 @@ data class CustomChartDraft(
     val chartConstant: String = "",
     val score: String = "",
     val accuracy: String = "",
+    val isFullCombo: Boolean? = null,
 ) {
     fun normalized(): CustomChartDraft = copy(
         source = source.takeIf { it in VALID_SOURCES } ?: "manual",

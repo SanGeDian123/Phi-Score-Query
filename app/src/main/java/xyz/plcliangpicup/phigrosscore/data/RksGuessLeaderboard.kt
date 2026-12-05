@@ -10,6 +10,7 @@ data class RksGuessWinRank(
     val singleWins: Long,
     val publicWins: Long,
     val isMe: Boolean = false,
+    val sponsorHighlight: Boolean = false,
 )
 
 @Serializable

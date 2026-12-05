@@ -56,6 +56,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -67,6 +69,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -164,7 +167,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.Surface
@@ -176,12 +178,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -211,8 +216,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.AnnotatedString
@@ -257,6 +268,8 @@ import xyz.plcliangpicup.phigrosscore.data.LeaderboardMe
 import xyz.plcliangpicup.phigrosscore.data.LeaderboardSnapshot
 import xyz.plcliangpicup.phigrosscore.data.PLAYER_LEADERBOARD_LIMIT
 import xyz.plcliangpicup.phigrosscore.data.PlayerProfile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import xyz.plcliangpicup.phigrosscore.data.PracticeCharts
 import xyz.plcliangpicup.phigrosscore.data.RksCalculatorDraft
@@ -322,9 +335,25 @@ private fun navigationItems(timeRewindMode: Boolean): List<NavItem> = navItems
 
 private const val PROJECT_REPOSITORY_URL = "https://github.com/SanGeDian123/Phi-Score-Query"
 private const val BACKEND_REPOSITORY_URL = "https://github.com/Sczr0/Next-Phi-Backend"
+private const val EXIT_CONFIRM_TIMEOUT_MS = 2_000L
+private const val SUPPORT_URL = "https://afdian.com/a/TripleDots"
 private const val EXPERIENCE_SURVEY_URL = "https://wj.qq.com/s2/27522729/6kti/"
 
 private val changelogEntries = listOf(
+    ChangelogEntry(
+        "Pre-0.9.8.2", "",
+        listOf(
+            "优化了综合分析数据的计算规则；",
+            "单曲页面新增曲目上线版本信息；",
+            "单曲页面支持按条件、标签筛选谱面；",
+            "开字母、猜曲绘玩法优化，开字母支持设置默认曲目数；",
+            "排行榜展示上限提升至前5,000名；",
+            "每日签到新增“签到时间”排行榜；",
+            "优化了使用体验与BP30成绩图的出图速度；",
+            "优化了使用体验，修复了部分已知问题；",
+            "欢迎加入QQ交流群：1138504500，获得最新安装包。",
+        ),
+    ),
     ChangelogEntry(
         "Pre-0.9.8.1", "",
         listOf(
@@ -741,10 +770,28 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
     val moderationStatus = state.moderationStatus
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
-    val appScope = rememberCoroutineScope()
-    var lastHomeBackPressAt by rememberSaveable { mutableStateOf(0L) }
+    var lastHomeBackPressAt by remember { mutableStateOf(0L) }
     var pendingUpdateInstall by remember { mutableStateOf<File?>(null) }
     var showExperienceSurvey by rememberSaveable { mutableStateOf(false) }
+    var navigationMenuOpen by remember { mutableStateOf(false) }
+    var touchingContent by remember { mutableStateOf(false) }
+    var lastInteraction by remember { mutableStateOf(0L) }
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val feedbackPage by FeedbackNavigation.destination.collectAsState()
+    val homeInForeground = lifecycleState == Lifecycle.State.RESUMED && state.isLoggedIn &&
+        state.page == AppPage.HOME && moderationStatus?.accountSuspended != true
+    val homeUnobstructed = homeInForeground && !navigationMenuOpen && feedbackPage == null && !showExperienceSurvey
+    val startupPromptReady = homeUnobstructed && !touchingContent && lastHomeBackPressAt == 0L &&
+        state.canScheduleStartupPrompt() && state.startupPrompt == null
+    LaunchedEffect(startupPromptReady, lastInteraction) {
+        if (startupPromptReady) {
+            delay(1_200)
+            viewModel.presentStartupPrompt()
+        }
+    }
+    LaunchedEffect(state.isLoggedIn) {
+        if (!state.isLoggedIn) showExperienceSurvey = false
+    }
     val unknownSourcesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         pendingUpdateInstall?.takeIf(File::exists)?.let { file ->
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()) {
@@ -785,33 +832,46 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
             )
         }
     }
-    BackHandler(enabled = state.isLoggedIn && moderationStatus?.accountSuspended != true) {
-        if (state.page != AppPage.HOME) {
-            lastHomeBackPressAt = SystemClock.elapsedRealtime()
-            viewModel.selectPage(AppPage.HOME)
-            appScope.launch {
-                snackbar.showSnackbar(
-                    message = "再按一次退出 APP",
-                    duration = SnackbarDuration.Short,
-                )
-            }
+    val canExitWithBack = state.isLoggedIn && moderationStatus?.accountSuspended != true
+    LaunchedEffect(lastHomeBackPressAt) {
+        if (lastHomeBackPressAt != 0L) {
+            delay(EXIT_CONFIRM_TIMEOUT_MS)
+            lastHomeBackPressAt = 0L
+        }
+    }
+    LaunchedEffect(lifecycleState, canExitWithBack) {
+        if (lifecycleState != Lifecycle.State.RESUMED || !canExitWithBack) lastHomeBackPressAt = 0L
+    }
+    BackHandler(enabled = canExitWithBack) {
+        val now = SystemClock.elapsedRealtime()
+        if (state.page == AppPage.HOME && lastHomeBackPressAt != 0L &&
+            now - lastHomeBackPressAt <= EXIT_CONFIRM_TIMEOUT_MS
+        ) {
+            lastHomeBackPressAt = 0L
+            (context as? Activity)?.finish()
         } else {
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastHomeBackPressAt <= 2_000L) {
-                (context as? Activity)?.finish()
-            } else {
-                lastHomeBackPressAt = now
-                appScope.launch {
-                    snackbar.showSnackbar(
-                        message = "再按一次退出 APP",
-                        duration = SnackbarDuration.Short,
-                    )
-                }
-            }
+            lastHomeBackPressAt = now
+            if (state.page != AppPage.HOME) viewModel.selectPage(AppPage.HOME)
         }
     }
 
-    Box(Modifier.fillMaxSize().background(AppBackground)) {
+    Box(
+        Modifier.fillMaxSize().background(AppBackground).pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                lastHomeBackPressAt = 0L
+                lastInteraction = SystemClock.elapsedRealtime()
+                touchingContent = true
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    touchingContent = false
+                }
+            }
+        },
+    ) {
         if (moderationStatus?.accountSuspended == true) {
             UserModerationOverlay(
                 status = moderationStatus,
@@ -834,8 +894,10 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
                 state = state,
                 snackbar = snackbar,
                 onPage = viewModel::selectPage,
+                onNavigationMenuVisibilityChange = { navigationMenuOpen = it },
                 onRefresh = { viewModel.refreshB30() },
                 onRefreshLeaderboard = viewModel::refreshLeaderboard,
+                onLoadNextLeaderboardPage = viewModel::loadNextLeaderboardPage,
                 onLoadRandomSuggestion = viewModel::loadRandomSuggestion,
                 onLoadOwnSuggestionPosts = viewModel::loadOwnSuggestionPosts,
                 onOpenSuggestionPost = viewModel::openSuggestionPost,
@@ -852,6 +914,7 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
                   onClearCustomRanking = viewModel::clearCustomRanking,
                   onCheckin = viewModel::loadCheckin,
                   onCheckinRanks = viewModel::loadCheckinRanks,
+                  onCheckinTimeRanks = viewModel::loadCheckinTimeRanks,
                   onStartRksGuess = viewModel::startRksGuess,
                   onRefreshRksGuess = viewModel::refreshRksGuess,
                   onSubmitRksGuessAnswer = viewModel::submitRksGuessAnswer,
@@ -878,6 +941,8 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
                 onOpenSurvey = { showExperienceSurvey = true },
                 onCheckUpdate = { viewModel.checkAppUpdate(silent = false) },
                 onRefreshAnnouncements = viewModel::refreshAnnouncementHistory,
+                onLoadSponsors = viewModel::loadSponsors,
+                onSponsorHighlightChange = viewModel::setSponsorHighlightVisible,
                 onRevealSessionToken = viewModel::revealSessionToken,
                 onHideSessionToken = viewModel::hideSessionToken,
                 onLogout = viewModel::logout,
@@ -904,9 +969,31 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
                 },
             )
         }
+        AnimatedVisibility(
+            visible = canExitWithBack && state.page == AppPage.HOME && lastHomeBackPressAt != 0L,
+            modifier = Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 12.dp),
+            enter = fadeIn(appTween(110)),
+            exit = fadeOut(appTween(90)),
+        ) {
+            Text(
+                "再按一次退出 APP",
+                color = MaterialTheme.colorScheme.inverseOnSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.inverseSurface)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
         if (!state.isLoggedIn) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         if (moderationStatus?.accountSuspended != true) {
-        state.availableAppUpdate?.takeIf { state.announcement == null }?.let { update ->
+        state.availableAppUpdate?.takeIf {
+            state.startupPrompt == null && !showExperienceSurvey && (
+                it.mandatory || (state.isLoggedIn && state.appUpdateRequestedManually) ||
+                    (homeUnobstructed && !touchingContent && !state.isLoading &&
+                        !state.timeRewindMode && !state.timeRewindConfirmation && state.timeRewindStartedAt == null)
+                )
+        }?.let { update ->
             AppUpdateDialog(
                 update = update,
                 state = state,
@@ -915,28 +1002,25 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
                 onInstall = installUpdate,
             )
         }
-        ExperienceSurveyPrompt(
-            visible = state.isLoggedIn &&
-                state.page == AppPage.HOME &&
-                !state.showNavigationGuide &&
-                state.announcement == null &&
-                state.showExperienceSurveyPrompt,
-            onDismiss = viewModel::dismissExperienceSurveyPrompt,
-            onConfirm = {
-                viewModel.dismissExperienceSurveyPrompt()
-                showExperienceSurvey = true
-            },
-        )
-        AnnouncementPrompt(
-            announcement = state.announcement,
-            onDismiss = viewModel::dismissAnnouncement,
-        )
-        if (state.unknownTrackNoticeIds.isNotEmpty() &&
+        if (state.isLoggedIn) {
+            ExperienceSurveyPrompt(
+                visible = homeUnobstructed && state.startupPrompt == StartupPrompt.SURVEY,
+                onDismiss = viewModel::dismissExperienceSurveyPrompt,
+                onConfirm = {
+                    viewModel.dismissExperienceSurveyPrompt()
+                    showExperienceSurvey = true
+                },
+            )
+            AnnouncementPrompt(
+                announcement = state.announcement.takeIf {
+                    homeUnobstructed && state.startupPrompt == StartupPrompt.ANNOUNCEMENT
+                },
+                onDismiss = viewModel::dismissAnnouncement,
+            )
+        }
+        if (homeUnobstructed && state.canShowHomePrompts() && state.unknownTrackNoticeIds.isNotEmpty() &&
             state.announcement == null &&
-            state.availableAppUpdate == null &&
-            !state.showNavigationGuide &&
-            !state.showExperienceSurveyPrompt &&
-            !showExperienceSurvey
+            state.startupPrompt == null
         ) {
             UnknownTrackNoticeDialog(
                 songIds = state.unknownTrackNoticeIds,
@@ -946,8 +1030,17 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
         FeedbackHost(viewModel.repository, state.isLoggedIn)
         }
     }
-    if (showExperienceSurvey && moderationStatus?.accountSuspended != true) {
+    if (showExperienceSurvey && state.isLoggedIn && moderationStatus?.accountSuspended != true) {
         ExperienceSurveyDialog(onDismiss = { showExperienceSurvey = false })
+    }
+    if (homeUnobstructed && state.startupPrompt == StartupPrompt.SPONSOR) {
+        SupportUsDialog(
+            onDismiss = viewModel::dismissSponsorPrompt,
+            onSupport = {
+                viewModel.dismissSponsorPrompt()
+                openSupportPage(context)
+            },
+        )
     }
 }
 
@@ -1409,6 +1502,10 @@ private fun AppUpdateDialog(
     onInstall: (File) -> Unit,
 ) {
     val downloadedFile = state.downloadedAppUpdate
+    val context = LocalContext.current
+    val downloadUri = remember(update.apkUrl) { Uri.parse(update.apkUrl) }
+    val canDownloadInBrowser = downloadUri.scheme == "https" &&
+        downloadUri.host == Uri.parse(BuildConfig.API_BASE_URL).host
     val totalBytes = state.appUpdateTotalBytes.takeIf { it > 0 } ?: update.sizeBytes ?: 0L
     val progress = if (totalBytes > 0) {
         (state.appUpdateDownloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -1437,7 +1534,8 @@ private fun AppUpdateDialog(
                     if (totalBytes > 0) {
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                         Text(
-                            "正在下载 ${formatFileSize(state.appUpdateDownloadedBytes)} / ${formatFileSize(totalBytes)}",
+                            if (state.appUpdateDownloadedBytes >= totalBytes) "正在校验安装包"
+                            else "正在下载 ${formatFileSize(state.appUpdateDownloadedBytes)} / ${formatFileSize(totalBytes)}",
                             color = AppTextMuted,
                             fontSize = 12.sp,
                         )
@@ -1448,6 +1546,12 @@ private fun AppUpdateDialog(
                 }
                 if (downloadedFile != null) {
                     Text("安装包已完成安全校验，可以开始安装。", color = AppAccent, fontWeight = FontWeight.Bold)
+                }
+                state.appUpdateDownloadError?.let { error ->
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                }
+                if (canDownloadInBrowser && !state.isDownloadingAppUpdate && downloadedFile == null) {
+                    TextButton(onClick = { openExternalUrl(context, update.apkUrl) }) { Text("浏览器下载") }
                 }
             }
         },
@@ -1703,6 +1807,7 @@ internal fun MainShell(
     onClearCustomRanking: () -> Unit,
     onCheckin: (String, Boolean) -> Unit,
     onCheckinRanks: () -> Unit,
+    onCheckinTimeRanks: () -> Unit = {},
     onStartRksGuess: (String) -> Unit,
     onRefreshRksGuess: () -> Unit,
     onSubmitRksGuessAnswer: (Double) -> Unit,
@@ -1733,6 +1838,8 @@ internal fun MainShell(
     onHideSessionToken: () -> Unit,
     onLogout: () -> Unit,
     onDismissNavigationGuide: () -> Unit,
+    onLoadSponsors: suspend () -> List<String> = { emptyList() },
+    onSponsorHighlightChange: (Boolean) -> Unit = {},
     onRefreshRksHistory: () -> Unit = {},
     onRksTrendRangeChange: (RksTrendRange) -> Unit = {},
     onConfirmTimeRewind: () -> Unit = {},
@@ -1742,6 +1849,8 @@ internal fun MainShell(
     moderationNotice: @Composable () -> Unit = {},
     onStartTimeRewind: () -> Unit = {},
     onExitTimeRewind: () -> Unit = {},
+    onNavigationMenuVisibilityChange: (Boolean) -> Unit = {},
+    onLoadNextLeaderboardPage: () -> Unit = {},
 ) {
     TimeRewindSceneHost(
         state = state,
@@ -1754,6 +1863,11 @@ internal fun MainShell(
         val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
         var showAppDrawer by rememberSaveable { mutableStateOf(false) }
+        val notifyMenuVisibility by rememberUpdatedState(onNavigationMenuVisibilityChange)
+        val navigationMenuVisible = showAppDrawer || drawerState.currentValue != DrawerValue.Closed ||
+            drawerState.targetValue != DrawerValue.Closed
+        SideEffect { notifyMenuVisibility(navigationMenuVisible) }
+        DisposableEffect(Unit) { onDispose { notifyMenuVisibility(false) } }
         val context = LocalContext.current
         val hasSuggestionUnread by SuggestionNotificationManager.observeInAppUnread(context).collectAsState()
         val feedbackUnreadCount by FeedbackNotificationManager.observeInAppUnread(context).collectAsState()
@@ -1764,10 +1878,20 @@ internal fun MainShell(
             }
         }
         val gameNavigation = remember { GameNavigationState() }
-        val musicUi = LocalMusicGames.current?.state?.collectAsState()?.value
+        val musicController = LocalMusicGames.current
+        val musicUi = musicController?.state?.collectAsState()?.value
+        val musicPageOpen = state.page == AppPage.MORE && gameNavigation.screen == "music"
+        val musicNavigationLocked = musicPageOpen && (musicUi?.busy == true || musicUi?.game?.canLeaveMusicGame() == true)
+        val navigate: (AppPage) -> Unit = { page ->
+            if (!musicNavigationLocked) {
+                if (musicPageOpen && page != AppPage.MORE && musicUi?.game?.phase == "finished") musicController?.reset()
+                onPage(page)
+            }
+        }
         val gameNavigationHidden = state.page == AppPage.MORE && when (gameNavigation.screen) {
             "rks" -> isGameSessionActive(state.rksGuessGame?.status)
-            "music" -> isGameSessionActive(musicUi?.game?.phase)
+            "music" -> musicNavigationLocked
+            "bp" -> true
             else -> false
         }
         val keyboardVisible = WindowInsets.isImeVisible
@@ -1776,16 +1900,25 @@ internal fun MainShell(
             animationSpec = appTween(180), label = "navigation-bottom-padding",
         )
         val openNavigation: () -> Unit = {
-            if (state.useSwipeNavigation) showAppDrawer = true
-            else scope.launch { drawerState.open() }
+            if (!musicNavigationLocked) {
+                if (state.useSwipeNavigation) showAppDrawer = true
+                else scope.launch { drawerState.open() }
+            }
         }
         LaunchedEffect(state.useSwipeNavigation) {
             showAppDrawer = false
             drawerState.close()
         }
+        LaunchedEffect(musicNavigationLocked) {
+            if (musicNavigationLocked) {
+                showAppDrawer = false
+                drawerState.close()
+            }
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !state.useSwipeNavigation && state.page != AppPage.IMAGE,
+            gesturesEnabled = !state.useSwipeNavigation && !musicNavigationLocked && state.page != AppPage.IMAGE &&
+                !(state.page == AppPage.MORE && gameNavigation.screen == "bp"),
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1821,7 +1954,7 @@ internal fun MainShell(
                                 NavigationDrawerItem(
                                     selected = state.page == item.page,
                                     onClick = {
-                                        onPage(item.page)
+                                        navigate(item.page)
                                         scope.launch { drawerState.close() }
                                     },
                                     icon = { Icon(item.icon, null) },
@@ -1874,9 +2007,10 @@ internal fun MainShell(
                         PageContent(
                         state = state,
                         snackbar = snackbar,
-                        onPage = onPage,
+                        onPage = navigate,
                         onRefresh = onRefresh,
                         onRefreshLeaderboard = onRefreshLeaderboard,
+                        onLoadNextLeaderboardPage = onLoadNextLeaderboardPage,
                         onLoadRandomSuggestion = onLoadRandomSuggestion,
                         onLoadOwnSuggestionPosts = onLoadOwnSuggestionPosts,
                         onOpenSuggestionPost = onOpenSuggestionPost,
@@ -1893,6 +2027,7 @@ internal fun MainShell(
                           onClearCustomRanking = onClearCustomRanking,
                           onCheckin = onCheckin,
                           onCheckinRanks = onCheckinRanks,
+                          onCheckinTimeRanks = onCheckinTimeRanks,
                           onStartRksGuess = onStartRksGuess,
                           onRefreshRksGuess = onRefreshRksGuess,
                           onSubmitRksGuessAnswer = onSubmitRksGuessAnswer,
@@ -1919,6 +2054,8 @@ internal fun MainShell(
                         onOpenSurvey = onOpenSurvey,
                         onCheckUpdate = onCheckUpdate,
                         onRefreshAnnouncements = onRefreshAnnouncements,
+                        onLoadSponsors = onLoadSponsors,
+                        onSponsorHighlightChange = onSponsorHighlightChange,
                         onRevealSessionToken = onRevealSessionToken,
                         onHideSessionToken = onHideSessionToken,
                         onLogout = onLogout,
@@ -1948,7 +2085,7 @@ internal fun MainShell(
                         } else if (useSwipeNavigation == false) {
                             BottomNavigationDock(
                                 currentPage = if (state.page == AppPage.RKS_TREND) AppPage.HOME else state.page,
-                                onPage = onPage,
+                                onPage = navigate,
                                 onOpenMenu = openNavigation,
                                 unreadPages = unreadPages,
                                 timeRewindMode = state.timeRewindMode,
@@ -1963,7 +2100,7 @@ internal fun MainShell(
                 items = visibleNavItems,
                 currentPage = state.page,
                 onDismiss = { showAppDrawer = false },
-                onPage = onPage,
+                onPage = navigate,
                 unreadPages = unreadPages,
             )
         }
@@ -1983,6 +2120,7 @@ private fun PageContent(
     onPage: (AppPage) -> Unit,
     onRefresh: () -> Unit,
     onRefreshLeaderboard: () -> Unit,
+    onLoadNextLeaderboardPage: () -> Unit,
     onLoadRandomSuggestion: (Boolean) -> Unit,
     onLoadOwnSuggestionPosts: () -> Unit,
     onOpenSuggestionPost: (String) -> Unit,
@@ -1999,6 +2137,7 @@ private fun PageContent(
     onClearCustomRanking: () -> Unit,
     onCheckin: (String, Boolean) -> Unit,
     onCheckinRanks: () -> Unit,
+    onCheckinTimeRanks: () -> Unit,
     onStartRksGuess: (String) -> Unit,
     onRefreshRksGuess: () -> Unit,
     onSubmitRksGuessAnswer: (Double) -> Unit,
@@ -2029,6 +2168,8 @@ private fun PageContent(
     onHideSessionToken: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier,
+    onLoadSponsors: suspend () -> List<String>,
+    onSponsorHighlightChange: (Boolean) -> Unit,
     onStartTimeRewind: () -> Unit = {},
     onExitTimeRewind: () -> Unit = {},
     onRefreshRksHistory: () -> Unit = {},
@@ -2070,12 +2211,13 @@ private fun PageContent(
                     onEnsureSongImage = onEnsureSongImage,
                     onGenerateSongImage = onGenerateSongImage,
                 )
-                AppPage.LEADERBOARD -> LeaderboardPage(state, onRefreshLeaderboard)
+                AppPage.LEADERBOARD -> LeaderboardPage(state, onRefreshLeaderboard, onLoadNextLeaderboardPage)
                 AppPage.IMAGE -> ImagePage(
                     state = state,
                     onGenerateB30Image = onGenerateImage,
                     onGenerateP30Image = onGenerateP30Image,
                     onGenerateBestNImage = onGenerateBestNImage,
+                    onStyleChange = onB30ImageStyleChange,
                     onOpenDrawer = onOpenDrawer,
                     onDismissGuide = onDismissImagePagerGuide,
                 )
@@ -2099,6 +2241,7 @@ private fun PageContent(
                       onClearCustomRanking = onClearCustomRanking,
                       onCheckin = onCheckin,
                       onCheckinRanks = onCheckinRanks,
+                      onCheckinTimeRanks = onCheckinTimeRanks,
                       onStartRksGuess = onStartRksGuess,
                       onRefreshRksGuess = onRefreshRksGuess,
                       onSubmitRksGuessAnswer = onSubmitRksGuessAnswer,
@@ -2118,6 +2261,8 @@ private fun PageContent(
                     onOpenSurvey = onOpenSurvey,
                     onCheckUpdate = onCheckUpdate,
                     onRefreshAnnouncements = onRefreshAnnouncements,
+                    onLoadSponsors = onLoadSponsors,
+                    onSponsorHighlightChange = onSponsorHighlightChange,
                     onRevealSessionToken = onRevealSessionToken,
                     onHideSessionToken = onHideSessionToken,
                     onLogout = onLogout,
@@ -2268,7 +2413,7 @@ private fun NavigationDrawerHandle(
 }
 
 @Composable
-private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit) {
+private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit, onLoadNextPage: () -> Unit) {
     val leaderboard = state.leaderboard
     Column(Modifier.fillMaxSize()) {
         PageHeader(
@@ -2293,18 +2438,50 @@ private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit) {
             else -> {
                 val listState = rememberLazyListState()
                 val coroutineScope = rememberCoroutineScope()
+                var pendingRank by rememberSaveable { mutableIntStateOf(0) }
                 val showScrollToTop by remember {
                     derivedStateOf {
                         listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
                     }
                 }
-                val ownEntryIndex = leaderboard.entries.indexOfFirst { it.rank == leaderboard.me.rank }
+                val ownRank = leaderboard.me.rank
+                val ownEntryIndex = remember(leaderboard) {
+                    leaderboard.entries.indexOfFirst {
+                        it.rank == ownRank && kotlin.math.abs(it.score - leaderboard.me.score) < 0.0000001
+                    }
+                }
                 val scrollToOwn: (() -> Unit)? = if (ownEntryIndex >= 0) {
                     {
                         coroutineScope.launch { listState.animateScrollToItem(2 + ownEntryIndex) }
                     }
+                } else if (leaderboard.hasMore && ownRank in (leaderboard.entries.size + 1)..PLAYER_LEADERBOARD_LIMIT) {
+                    {
+                        pendingRank = ownRank
+                        if (state.leaderboardPageError != null) onLoadNextPage()
+                    }
                 } else {
                     null
+                }
+                val nearEnd by remember(listState, leaderboard.entries.size) {
+                    derivedStateOf {
+                        val visible = listState.layoutInfo.visibleItemsInfo
+                        val visibleRanks = visible.count { it.index in 2 until leaderboard.entries.size + 2 }
+                        val lastVisibleIndex = visible.lastOrNull()?.index ?: -1
+                        visibleRanks > 0 && leaderboard.entries.size + 1 - lastVisibleIndex <= visibleRanks * 4
+                    }
+                }
+                val canPrefetch = leaderboard.hasMore && !state.isLeaderboardLoading &&
+                    !state.isLeaderboardPageLoading && state.leaderboardPageError == null
+                LaunchedEffect(pendingRank, ownRank, ownEntryIndex, nearEnd, canPrefetch, leaderboard.entries.size) {
+                    when {
+                        pendingRank > 0 && pendingRank == ownRank && ownEntryIndex >= 0 -> {
+                            listState.animateScrollToItem(2 + ownEntryIndex)
+                            pendingRank = 0
+                        }
+                        pendingRank > 0 && (pendingRank != ownRank || pendingRank <= leaderboard.entries.size ||
+                            !leaderboard.hasMore || state.leaderboardPageError != null) -> pendingRank = 0
+                        canPrefetch && (nearEnd || pendingRank > 0) -> onLoadNextPage()
+                    }
                 }
 
                 Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -2339,6 +2516,17 @@ private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit) {
                                 leaderboard.entries,
                                 key = { _, entry -> "rank-${entry.rank}-${entry.user}" },
                             ) { _, entry -> LeaderboardRow(entry) }
+                        }
+                        if (leaderboard.hasMore && (state.isLeaderboardPageLoading || state.leaderboardPageError != null)) {
+                            item(key = "leaderboard-page-status") {
+                                if (state.leaderboardPageError != null) {
+                                    TextButton(onClick = onLoadNextPage, modifier = Modifier.fillMaxWidth()) {
+                                        Text("加载失败，重试")
+                                    }
+                                } else {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                }
+                            }
                         }
                     }
                     androidx.compose.animation.AnimatedVisibility(
@@ -2377,13 +2565,13 @@ private fun CurrentPlayerRankCard(
         Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
             PlayerAvatar(profile?.avatar, profile?.nickname.orEmpty(), 48.dp)
             Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                Text(profile?.nickname ?: "当前玩家", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                SponsorNickname(profile?.nickname ?: "当前玩家", me.sponsorHighlight, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 challengeModeLabel(profile?.challengeModeRank)?.let {
                     Text("课题模式 $it", color = AppAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
                     when {
-                        me.rank > PLAYER_LEADERBOARD_LIMIT -> "当前排名不在前 3,000 名"
+                        me.rank > PLAYER_LEADERBOARD_LIMIT -> String.format(Locale.US, "当前排名不在前 %,d 名", PLAYER_LEADERBOARD_LIMIT)
                         me.rank > 0 -> "超过 ${"%.2f".format(me.percentile)}% 的公开玩家"
                         else -> "刷新存档后生成排名"
                     },
@@ -2423,7 +2611,7 @@ private fun LeaderboardRow(entry: LeaderboardEntry) {
             Spacer(Modifier.width(10.dp))
             PlayerAvatar(entry.avatar, displayName, 42.dp)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                Text(displayName, fontWeight = FontWeight.Bold)
+                SponsorNickname(displayName, entry.sponsorHighlight, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     challengeModeLabel(entry.challengeModeRank)?.let {
                         Text("课题 $it", color = AppAccent, fontSize = 10.sp)
@@ -4066,6 +4254,13 @@ private fun SongMetadataCard(song: SongScoreResult) {
     Card(colors = CardDefaults.cardColors(containerColor = AppSurface.copy(alpha = .9f)), shape = RoundedCornerShape(13.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SongMetadataLine("章节", song.chapter.ifBlank { "未分类" })
+            SongMetadataLine("上线版本", song.release?.let { "v${it.version}" } ?: "未知")
+            song.release?.addedCharts?.takeIf { it.isNotEmpty() }?.let { addedCharts ->
+                SongMetadataLine(
+                    "追加谱面",
+                    addedCharts.entries.joinToString("\n") { (difficulty, version) -> "$difficulty · v$version" },
+                )
+            }
             SongMetadataLine("曲师", song.composer.ifBlank { "未知" })
             SongMetadataLine("曲绘", song.illustrator.ifBlank { "未知" })
         }
@@ -4075,7 +4270,12 @@ private fun SongMetadataCard(song: SongScoreResult) {
 @Composable
 private fun SongMetadataLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Text(label, color = AppTextMuted, fontSize = 12.sp, modifier = Modifier.width(48.dp))
+        Text(
+            label,
+            color = AppTextMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.width(64.dp).padding(end = 4.dp),
+        )
         Text(value, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
     }
 }
@@ -4174,6 +4374,7 @@ internal fun ImagePage(
     onGenerateB30Image: () -> Unit,
     onGenerateP30Image: () -> Unit,
     onGenerateBestNImage: (Int) -> Unit,
+    onStyleChange: (B30ImageStyle) -> Unit,
     onOpenDrawer: () -> Unit,
     onDismissGuide: () -> Unit,
 ) {
@@ -4197,6 +4398,26 @@ internal fun ImagePage(
     val density = LocalDensity.current
     val drawerSwipeThreshold = with(density) { 56.dp.toPx() }
     val drawerEdgeWidth = with(density) { 40.dp.toPx() }
+    val styleScrollThreshold = with(density) { 12.dp.toPx() }
+    val activePage = pagerState.settledPage
+    var showStyleSetting by remember(activePage, state.timeRewindMode) { mutableStateOf(true) }
+    val styleScrollConnection = remember(activePage, state.timeRewindMode, styleScrollThreshold) {
+        object : NestedScrollConnection {
+            private var distance = 0f
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                // A short panel may reach the top before there is enough consumed motion to reveal the setting.
+                val delta = if (showStyleSetting) -consumed.y else consumed.y + available.y
+                distance = (distance + delta).coerceAtLeast(0f)
+                if (distance >= styleScrollThreshold) {
+                    showStyleSetting = !showStyleSetting
+                    distance = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
     val saveCurrentImage: () -> Unit = {
         pendingGalleryImage?.let { (source, label) ->
             pendingGalleryImage = null
@@ -4248,10 +4469,25 @@ internal fun ImagePage(
         if (!state.timeRewindMode) RankingImageTabs(pagerState) { page ->
             saveScope.launch { pagerState.animateScrollToPage(page, animationSpec = appTween(320)) }
         }
+        AnimatedVisibility(
+            visible = showStyleSetting,
+            enter = expandVertically(appTween(200), expandFrom = Alignment.Top) + fadeIn(appTween(140)),
+            exit = shrinkVertically(appTween(180), shrinkTowards = Alignment.Top) + fadeOut(appTween(120)),
+        ) {
+            B30ImageStyleSetting(
+                style = state.b30ImageStyle,
+                onStyleChange = onStyleChange,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp)
+                    .clip(RoundedCornerShape(18.dp)).background(AppSurface),
+                label = "生成样式",
+                enabled = !state.isGeneratingB30Image && !state.isGeneratingP30Image && !state.isGeneratingBestNImage,
+            )
+        }
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .nestedScroll(styleScrollConnection)
                 .pointerInput(pagerState, onOpenDrawer, drawerSwipeThreshold, drawerEdgeWidth) {
                     awaitEachGesture {
                         val down = awaitFirstDown(
@@ -4537,6 +4773,7 @@ private fun MorePage(
     onClearCustomRanking: () -> Unit,
     onCheckin: (String, Boolean) -> Unit,
     onCheckinRanks: () -> Unit,
+    onCheckinTimeRanks: () -> Unit,
     onStartRksGuess: (String) -> Unit,
     onRefreshRksGuess: () -> Unit,
     onSubmitRksGuessAnswer: (Double) -> Unit,
@@ -4563,8 +4800,9 @@ private fun MorePage(
             onImportCustomRanking = onImportCustomRanking,
             onClearCustomRanking = onClearCustomRanking,
             onCheckin = onCheckin,
-                      onCheckinRanks = onCheckinRanks,
-                      onStartRksGuess = onStartRksGuess,
+            onCheckinRanks = onCheckinRanks,
+            onCheckinTimeRanks = onCheckinTimeRanks,
+            onStartRksGuess = onStartRksGuess,
             onRefreshRksGuess = onRefreshRksGuess,
             onSubmitRksGuessAnswer = onSubmitRksGuessAnswer,
             onContinueRksGuessRound = onContinueRksGuessRound,
@@ -4658,14 +4896,19 @@ internal fun SettingsPage(
     onLogout: () -> Unit,
     onStartTimeRewind: () -> Unit = {},
     onExitTimeRewind: () -> Unit = {},
+    onLoadSponsors: suspend () -> List<String> = { emptyList() },
+    onSponsorHighlightChange: (Boolean) -> Unit = {},
 ) {
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmRevealSessionToken by rememberSaveable { mutableStateOf(false) }
     var showChangelog by remember { mutableStateOf(false) }
     var showAnnouncements by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showSupport by rememberSaveable { mutableStateOf(false) }
     var showPracticeResources by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val isSponsor = state.sponsorSettings?.isSponsor == true
+    val goldNickname = isSponsor && state.sponsorSettings?.showGoldNickname == true
     val feedbackUnread by FeedbackNotificationManager.observeInAppUnread(context).collectAsState()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         PageHeader("设置", BuildConfig.VERSION_NAME)
@@ -4681,6 +4924,20 @@ internal fun SettingsPage(
             )
             B30ImageStyleSetting(state.b30ImageStyle, onB30ImageStyleChange)
             SongScoreImageStyleSetting(state.songScoreImageStyle, onSongScoreImageStyleChange)
+            Row(
+                Modifier.fillMaxWidth().toggleable(
+                    value = goldNickname,
+                    enabled = !state.sponsorSettingsBusy,
+                    role = Role.Switch,
+                    onValueChange = { enabled ->
+                        if (isSponsor) onSponsorHighlightChange(enabled) else showSupport = true
+                    },
+                ).padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("显示金色昵称", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Switch(checked = goldNickname, onCheckedChange = null, enabled = !state.sponsorSettingsBusy)
+            }
             }
             SettingsSectionLabel("应用")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(AppSurface)) {
@@ -4798,7 +5055,16 @@ internal fun SettingsPage(
         )
     }
     if (showAbout) {
-        AboutSheet(onDismiss = { showAbout = false })
+        AboutSheet(onLoadSponsors = onLoadSponsors, onDismiss = { showAbout = false })
+    }
+    if (showSupport) {
+        SupportUsDialog(
+            onDismiss = { showSupport = false },
+            onSupport = {
+                showSupport = false
+                openSupportPage(context)
+            },
+        )
     }
     if (showPracticeResources) {
         PracticeResourceManagementSheet(onDismiss = { showPracticeResources = false })
@@ -4922,13 +5188,20 @@ private fun ThemeSetting(
 private fun B30ImageStyleSetting(
     style: B30ImageStyle,
     onStyleChange: (B30ImageStyle) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "成绩图片样式",
+    enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        CompactSettingRow("成绩图片样式") {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth()) {
+        CompactSettingRow(label) {
+            TextButton(onClick = { expanded = !expanded }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
                 Text(b30ImageStyleLabel(style), modifier = Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 13.sp)
-                Icon(Icons.Default.ExpandMore, "展开样式列表", modifier = Modifier.padding(start = 8.dp).size(18.dp))
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    if (expanded) "收起样式列表" else "展开样式列表",
+                    modifier = Modifier.padding(start = 8.dp).size(18.dp),
+                )
             }
         }
         AnimatedVisibility(
@@ -4936,18 +5209,18 @@ private fun B30ImageStyleSetting(
             enter = fadeIn(appTween(160)) + expandVertically(appTween(220)),
             exit = fadeOut(appTween(120)) + shrinkVertically(appTween(180)),
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            Column(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 16.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(12.dp)).background(AppBackground)) {
                 B30ImageStyle.entries.forEach { option ->
                     Row(
-                        Modifier.fillMaxWidth().clickable {
+                        Modifier.fillMaxWidth().selectable(selected = option == style, enabled = enabled) {
                             expanded = false
                             onStyleChange(option)
                         }.padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(b30ImageStyleLabel(option), fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        if (option == style) Icon(Icons.Default.CheckCircle, "已选择", tint = AppAccent, modifier = Modifier.size(18.dp))
+                        if (option == style) Icon(Icons.Default.CheckCircle, null, tint = AppAccent, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -5457,7 +5730,7 @@ private fun AnnouncementHistoryCard(
 }
 
 @Composable
-private fun AboutSheet(onDismiss: () -> Unit) {
+private fun AboutSheet(onLoadSponsors: suspend () -> List<String>, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -5506,6 +5779,13 @@ private fun AboutSheet(onDismiss: () -> Unit) {
                     }
                 }
             }
+            SettingCard(
+                Icons.AutoMirrored.Filled.OpenInNew,
+                "支持我们",
+                SUPPORT_URL,
+                onClick = { openSupportPage(context) },
+            )
+            AboutSponsorRoster(onLoadSponsors)
             Text("开源信息", color = AppAccent, fontWeight = FontWeight.Black, fontSize = 15.sp)
             Text(
                 "非官方 Phigros 成绩查询工具，与 Pigeon Games 或 TapTap 无隶属关系。客户端代码采用 Apache-2.0 许可证；本项目使用并修改的后端代码沿用 GNU AGPL v3。",
@@ -5530,6 +5810,50 @@ private fun AboutSheet(onDismiss: () -> Unit) {
                 fontSize = 12.sp,
             )
             Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun AboutSponsorRoster(onLoadSponsors: suspend () -> List<String>) {
+    var names by remember { mutableStateOf<List<String>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val loadSponsors by rememberUpdatedState(onLoadSponsors)
+    LaunchedEffect(attempt) {
+        failed = false
+        try {
+            names = loadSponsors()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("赞助者", color = AppAccent, fontWeight = FontWeight.Black, fontSize = 15.sp)
+        val roster = names
+        when {
+            failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("名单加载失败", color = AppTextMuted, fontSize = 13.sp)
+                TextButton(onClick = { attempt++ }) { Text("重试") }
+            }
+            roster == null -> LinearProgressIndicator(Modifier.width(72.dp))
+            roster.isEmpty() -> Text("暂无赞助者", color = AppTextMuted, fontSize = 13.sp)
+            else -> FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                roster.forEach { name ->
+                    Text(
+                        name,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .background(AppSurfaceRaised, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -5657,7 +5981,7 @@ private fun formatGenerationElapsed(seconds: Int): String = when {
     else -> "${seconds / 60}分${(seconds % 60).toString().padStart(2, '0')}秒"
 }
 
-private fun illustrationUrl(songId: String): String =
+internal fun illustrationUrl(songId: String): String =
     "${BuildConfig.API_BASE_URL.trimEnd('/')}/_ill/illLow/${Uri.encode(songId)}.png"
 
 internal fun fullIllustrationUrl(songId: String): String =
@@ -5826,6 +6150,8 @@ private fun launchApkInstaller(context: Context, file: File) {
     }
     context.startActivity(intent)
 }
+
+internal fun openSupportPage(context: Context) = openExternalUrl(context, SUPPORT_URL)
 
 private fun openExternalUrl(context: Context, url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

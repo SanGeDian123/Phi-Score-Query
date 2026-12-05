@@ -30,6 +30,7 @@ impl StatsStorage {
             avatar: row.try_get("avatar").ok(),
             challenge_mode_rank: row.try_get("challenge_mode_rank").ok(),
             rks: row.try_get("rks").unwrap_or(0.0),
+            sponsor_highlight: false,
         })
     }
 
@@ -528,6 +529,7 @@ mod tests {
             avatar: None,
             challenge_mode_rank: Some(405),
             rks: 15.625,
+            sponsor_highlight: false,
         };
         for id in ["commented", "fresh", "recent"] {
             storage
@@ -639,6 +641,7 @@ mod tests {
             avatar: None,
             challenge_mode_rank: Some(302),
             rks: 14.0,
+            sponsor_highlight: false,
         };
         storage
             .insert_suggestion_comment(

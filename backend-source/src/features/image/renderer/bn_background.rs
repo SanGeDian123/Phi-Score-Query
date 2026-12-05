@@ -28,17 +28,7 @@ pub(super) fn select_random_background(
         normal_card_stroke_color,
     };
 
-    let filtered_background_files = get_blur_background_files();
-    if filtered_background_files.is_empty() {
-        tracing::warn!("找不到任何背景文件用于随机背景");
-        return selection;
-    }
-
-    let mut rng = rand::thread_rng();
-    let Some(random_path) = filtered_background_files.choose(&mut rng) else {
-        tracing::warn!("无法从背景文件列表中随机选择一个");
-        return selection;
-    };
+    let Some(random_path) = random_background_path() else { return selection };
 
     if let Theme::White = theme
         && let Some(inverse_color) = get_inverse_color_from_path_cached(random_path)
@@ -50,22 +40,34 @@ pub(super) fn select_random_background(
         );
     }
 
-    let Some(image_href) = get_image_href(random_path, embed_images, public_illustration_base_url)
-    else {
-        tracing::error!("获取背景图片失败: {}", random_path.display());
-        return selection;
-    };
-
-    selection.image_href = Some(image_href);
-    selection.source_path = Some(random_path.clone());
-    if embed_images
-        && let Some(ref href_str) = selection.image_href
-        && !href_str.starts_with("data:")
-        && let Some(uri) = get_scaled_image_data_uri(random_path, width, total_height)
-    {
-        selection.image_href = Some(uri);
-    }
+    selection.source_path = Some(random_path.to_owned());
+    selection.image_href = background_href(random_path, embed_images, public_illustration_base_url, width, total_height);
     tracing::info!("使用随机背景图: {}", random_path.display());
 
     selection
+}
+
+fn random_background_path() -> Option<&'static std::path::Path> {
+    get_blur_background_files().choose(&mut rand::thread_rng()).map(|p| p.as_path())
+}
+
+fn background_href(path: &std::path::Path, embed: bool, base: Option<&str>, width: u32, height: u32) -> Option<String> {
+    let href = get_image_href(path, embed, base)?;
+    if embed && !href.starts_with("data:") {
+        return get_scaled_image_data_uri(path, width, height).or(Some(href));
+    }
+    Some(href)
+}
+
+/// These templates do not use the cover's inverse colour. Prepare only the
+/// selected representation, retaining the original href as a failure fallback.
+pub(super) fn phi_background(embed: bool, base: Option<&str>, width: u32, height: u32, preblur: bool) -> (Option<String>, bool) {
+    let Some(path) = random_background_path() else { return (None, false) };
+    if preblur && height > 2048 {
+        let h = (f64::from(height) * 1.2).round() as u32;
+        if let Some(uri) = super::resource_scaled::get_blurred_background_data_uri(path, 1440, h, 20.0) {
+            return (Some(uri), true);
+        }
+    }
+    (background_href(path, embed, base, width, height), false)
 }

@@ -132,6 +132,22 @@ impl StatsStorage {
             value TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS bp_rooms (
+            code TEXT PRIMARY KEY, host TEXT NOT NULL, request_id TEXT NOT NULL, members TEXT NOT NULL,
+            password_salt BLOB NOT NULL, password_hash BLOB NOT NULL,
+            starts INTEGER NOT NULL, ends INTEGER NOT NULL,
+            charts TEXT NOT NULL, progress TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(host, request_id)
+        );
+        CREATE INDEX IF NOT EXISTS bp_rooms_expiry ON bp_rooms(ends);
+
+        CREATE TABLE IF NOT EXISTS app_sponsors (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            revision INTEGER NOT NULL,
+            names_json TEXT NOT NULL
+        );
+        INSERT OR IGNORE INTO app_sponsors (id, revision, names_json) VALUES (1, 0, '[]');
+
         -- Leaderboard tables (no images, textual details only)
         CREATE TABLE IF NOT EXISTS leaderboard_rks (
             user_hash TEXT PRIMARY KEY,
@@ -156,6 +172,8 @@ impl StatsStorage {
             show_rks_composition INTEGER NOT NULL DEFAULT 1,
             show_best_top3 INTEGER NOT NULL DEFAULT 1,
             show_ap_top3 INTEGER NOT NULL DEFAULT 1,
+            is_sponsor INTEGER NOT NULL DEFAULT 0,
+            show_gold_nickname INTEGER NOT NULL DEFAULT 1,
             user_kind TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -185,6 +203,7 @@ impl StatsStorage {
             difficulty TEXT NOT NULL,
             score INTEGER NOT NULL,
             is_full_combo INTEGER NOT NULL DEFAULT 0,
+            acc REAL,
             updated_at TEXT NOT NULL,
             PRIMARY KEY(user_hash, song_id, difficulty)
         );
@@ -360,10 +379,50 @@ impl StatsStorage {
             .map_err(|e| AppError::Internal(format!("init schema: {e}")))?;
         // `daily_agg` 在 fast-path 中需要按 feature/route/max(ts_utc) 输出 last_ts，
         // 而初始建表不含该列，需幂等补一次。
-        self.ensure_chart_achievement_acc_column().await?;
         self.ensure_daily_agg_last_ts_column().await?;
         self.ensure_user_profile_player_columns().await?;
+        self.ensure_chart_achievement_acc_column().await?;
+        self.ensure_checkin_time_columns().await?;
         Ok(())
+    }
+
+    async fn ensure_checkin_time_columns(&self) -> Result<(), AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await
+            .map_err(|e| AppError::Internal(format!("begin checkin migration: {e}")))?;
+        let result = async {
+            let has_time: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('daily_checkins') WHERE name='checked_in_at')",
+            ).fetch_one(&mut *tx).await?;
+            if !has_time {
+                sqlx::query("ALTER TABLE daily_checkins ADD COLUMN checked_in_at INTEGER")
+                    .execute(&mut *tx).await?;
+                sqlx::query("ALTER TABLE daily_checkins ADD COLUMN daily_order INTEGER")
+                    .execute(&mut *tx).await?;
+            }
+            sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_date_order ON daily_checkins(date, daily_order)")
+                .execute(&mut *tx).await?;
+            tx.commit().await
+        }.await;
+        result.map_err(|e| AppError::Internal(format!("checkin migration: {e}")))
+    }
+
+    async fn ensure_chart_achievement_acc_column(&self) -> Result<(), AppError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await
+            .map_err(|e| AppError::Internal(format!("begin chart achievement migration: {e}")))?;
+        let has_acc = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chart_achievement_samples') WHERE name='acc')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::Internal(format!("table_info chart_achievement_samples: {e}")))?;
+        if !has_acc {
+            sqlx::query("ALTER TABLE chart_achievement_samples ADD COLUMN acc REAL")
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Internal(format!("alter chart_achievement_samples acc: {e}")))?;
+        }
+        tx.commit().await
+            .map_err(|e| AppError::Internal(format!("commit chart achievement migration: {e}")))
     }
 
     /// 读取 stats_meta 键值。不带缺失 key 返回 None。
@@ -397,26 +456,6 @@ impl StatsStorage {
     }
 
     /// 为历史上未包含 `last_ts` 列的 `daily_agg` 表幂等补列；已存在时跳过。
-    async fn ensure_chart_achievement_acc_column(&self) -> Result<(), AppError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await
-            .map_err(|e| AppError::Internal(format!("begin chart achievement migration: {e}")))?;
-        let has_acc = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chart_achievement_samples') WHERE name='acc')",
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| AppError::Internal(format!("table_info chart_achievement_samples: {e}")))?;
-        if !has_acc {
-            sqlx::query("ALTER TABLE chart_achievement_samples ADD COLUMN acc REAL")
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| AppError::Internal(format!("alter chart_achievement_samples acc: {e}")))?;
-        }
-        tx.commit().await
-            .map_err(|e| AppError::Internal(format!("commit chart achievement migration: {e}")))
-    }
-
-
     async fn ensure_daily_agg_last_ts_column(&self) -> Result<(), AppError> {
         let rows = sqlx::query("PRAGMA table_info(daily_agg)")
             .fetch_all(&self.pool)
@@ -454,6 +493,8 @@ impl StatsStorage {
             ("nickname", "TEXT"),
             ("avatar", "TEXT"),
             ("challenge_mode_rank", "INTEGER"),
+            ("is_sponsor", "INTEGER NOT NULL DEFAULT 0"),
+            ("show_gold_nickname", "INTEGER NOT NULL DEFAULT 1"),
         ] {
             if !columns.contains(name) {
                 sqlx::query(&format!(

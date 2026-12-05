@@ -1,8 +1,9 @@
 export type Difficulty = 'EZ' | 'HD' | 'IN' | 'AT';
-export interface Song { id: string; name: string; composer: string; illustrator: string; chartConstants: Partial<Record<Lowercase<Difficulty>, number | null>>; chapter?: string; charts?: Record<string, { charter: string; notes: number | null }> }
+export interface Song { id: string; name: string; composer: string; illustrator: string; chartConstants: Partial<Record<Lowercase<Difficulty>, number | null>>; chapter?: string; release?: { version: string; addedCharts?: Record<string, string> }; charts?: Record<string, { charter: string; notes: number | null }> }
 export interface Score { songId: string; songName: string; difficulty: string; chartConstant: number | null; score: number; accuracy: number; rks: number; isFullCombo: boolean; pushAcc?: number | null; pushAccHint?: any; position?: number; section?: string; scoreChanged?: boolean; accuracyChanged?: boolean; fullComboChanged?: boolean }
 export interface Snapshot { totalRks: number; items: Score[]; records: Score[]; updated: Score[]; comparison: boolean; gradeCounts: Record<string, { C: number; FC: number; P: number }>; nickname: string; avatar: string; challengeModeRank: number; cachedAt: number; saveUpdatedAt: string | null; unknownSongIds: string[] }
 export const difficulties: Difficulty[] = ['EZ', 'HD', 'IN', 'AT'];
+export const rankingImageStyles: [string, string][] = [['classic', '经典'], ['minimal', '简约'], ['phi-plugin', 'Phi-Plugin']];
 export const fmt = (value: number | null | undefined, places = 4) => value == null || !Number.isFinite(value) ? '—' : value.toFixed(places);
 export const scoreText = (score: number) => Math.round(score).toLocaleString('en-US');
 export function validAvatarName(value: unknown): string {

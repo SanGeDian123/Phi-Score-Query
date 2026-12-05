@@ -17,6 +17,8 @@ import { PRODUCT_VERSION, usePWA } from './pwa';
 import { localRead, localWrite } from './storage';
 import { useWebMCP } from './webmcp';
 import { useIOSInstallGuide } from './IOSInstallGuide';
+import { claimSponsorVisit, completeSponsorVisit, lastSponsorPrompt } from './sponsors';
+import { SupportDialog } from './Support';
 import './styles.css';
 import './app-ui.css';
 import './app-motion.css';
@@ -32,6 +34,23 @@ function Shell() {
   const { account, checking, loginEnabled, preferences, snapshot, offline, toast, announcements, moderation, notificationCount, feedbackCount, timeRewind } = usePSQ();
   useEffect(() => { if (!checking && !account && !loginEnabled) location.replace('/'); }, [checking, account, loginEnabled]);
   const [route, setRoute] = useState(currentRoute), [drawer, setDrawer] = useState(false), [install, setInstall] = useState(false), [announcement, setAnnouncement] = useState<any>(null), [update, setUpdate] = useState(false);
+  const [sponsorPrompt, setSponsorPrompt] = useState(false);
+  const sponsorVisitRecorded = useRef(false);
+  const [sponsorVisit, setSponsorVisit] = useState(0);
+  useEffect(() => {
+    let promptAtOpen = lastSponsorPrompt();
+    const close = () => completeSponsorVisit(promptAtOpen);
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      promptAtOpen = lastSponsorPrompt();
+      sponsorVisitRecorded.current = false;
+      setSponsorPrompt(false);
+      setSponsorVisit(visit => visit + 1);
+    };
+    window.addEventListener('pagehide', close);
+    window.addEventListener('pageshow', restore);
+    return () => { window.removeEventListener('pagehide', close); window.removeEventListener('pageshow', restore); };
+  }, []);
   const pwa = usePWA(preferences.autoUpdate), mainRef = useRef<HTMLElement>(null), pointer = useRef<any>(null);
   const iosGuide = useIOSInstallGuide(pwa.installed);
   const go = useCallback((page: string) => { const next = page === 'constants' ? 'song' : page; location.hash = next; startTransition(() => setRoute(next)); setDrawer(false); window.scrollTo({ top: 0, behavior: 'instant' }); }, []);
@@ -41,6 +60,25 @@ function Shell() {
   useEffect(() => { if (!iosGuide.open && account && announcements[0] && announcements[0].id !== localRead('announcement-seen', '')) setAnnouncement(announcements[0]); }, [account, announcements[0]?.id, iosGuide.open]);
   const closeAnnouncement = () => { localWrite('announcement-seen', announcement.id); setAnnouncement(null); };
   const routePath = route.split('?')[0], routeQuery = new URLSearchParams(route.split('?')[1] || ''), page = routePath.split('/')[0], id = routePath.includes('/') ? decodeRoute(routePath.slice(routePath.indexOf('/') + 1)) : '';
+  useEffect(() => {
+    if (sponsorVisitRecorded.current || !account || checking || offline || page !== 'home' || timeRewind ||
+        moderation?.accountSuspended || announcement || install || update || pwa.updateReady || iosGuide.open ||
+        (announcements[0] && announcements[0].id !== localRead('announcement-seen', ''))) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      timer = setTimeout(() => {
+        if (sponsorVisitRecorded.current) return;
+        sponsorVisitRecorded.current = true;
+        if (claimSponsorVisit()) setSponsorPrompt(true);
+      }, 850);
+    };
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', schedule); };
+  }, [account, checking, offline, page, timeRewind, moderation?.accountSuspended, announcement,
+    announcements[0]?.id, install, update, pwa.updateReady, iosGuide.open, sponsorVisit]);
   const visibleNav = nav.filter(item => !timeRewind || ['home','scores','image','song','constants','settings'].includes(item.page)).map(item => item.page === 'scores' && timeRewind ? { ...item, label: 'B19' } : item);
   useEffect(() => { if (timeRewind && !['home','scores','image','song','constants','settings'].includes(page)) go('home'); }, [timeRewind, page, go]);
   const active = page === 'rks-trend' ? 'home' : ['analysis', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'music-guess', 'music-letter', 'suggestions'].includes(page) ? 'more' : ['feedback', 'moderation'].includes(page) ? 'settings' : page;
@@ -59,6 +97,7 @@ function Shell() {
       </main>
       <nav className="bottom-nav" aria-label="快捷导航">{visibleNav.filter(item => primary.includes(item.page)).map(item => navButton(item, true))}<button className={'nav-item ' + (!primary.includes(active) ? 'active' : '')} aria-label="菜单" aria-expanded={drawer} onClick={() => setDrawer(true)}><span className="nav-icon"><Menu size={20} />{(notificationCount > 0 || feedbackCount > 0) && <i className="unread-dot" />}</span><span>菜单</span></button></nav>{preferences.navigationHandle && <button className="navigation-handle" aria-label="展开全部导航" onClick={() => setDrawer(true)}><ChevronRight size={14} /></button>}
     </div>}
+    {sponsorPrompt && account && !announcement && !update && !install && !iosGuide.open && !moderation?.accountSuspended && <SupportDialog onClose={() => setSponsorPrompt(false)} />}
     {toast && <div className="toast" role="status">{toast}</div>}{(install || (account && iosGuide.open && !announcement && !update)) && <InstallDialog pwa={pwa} onClose={() => { setInstall(false); iosGuide.dismiss(); }} />}{announcement && account && <Modal title={announcement.title} wide onClose={closeAnnouncement}><AnnouncementBody item={announcement} /><div className="modal-actions"><button className="button primary" onClick={closeAnnouncement}>我知道了</button></div></Modal>}{update && <Modal title="更新 PSQ" onClose={() => setUpdate(false)}><p className="muted">新版本已准备好，更新后将重新打开页面。</p><div className="modal-actions"><button className="text-button" onClick={() => setUpdate(false)}>稍后</button><button className="button primary" onClick={pwa.applyUpdate}>立即更新</button></div></Modal>}
   </>;
 }

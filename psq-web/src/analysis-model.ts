@@ -6,10 +6,15 @@ export const axisCharts = (axis: AnalysisAxis) => axis.contributors?.length ? ax
 export const identifiedTags = (data: Analysis) => (data.tagStats || []).filter(t => t.score != null && Number.isFinite(t.score));
 export function rankedTags(data: Analysis, strong: boolean) {
   const tags = identifiedTags(data), ids = strong ? data.strongestTags || [] : data.weakestTags || [];
-  return [...new Set(ids)].filter(id => strong || !data.strongestTags?.includes(id)).flatMap(id => { const tag = tags.find(t => t.id === id); return tag ? [tag] : []; }).slice(0, 3);
+  const tagsById = new Map(tags.map(tag => [tag.id, tag]));
+  return [...new Set(ids)].flatMap(id => {
+    const tag = tagsById.get(id), score = tag?.rankingScore;
+    return tag && !tag.preliminary && tag.difficultyMatched && score != null && Number.isFinite(score) &&
+      (strong ? score >= 0.05 : score <= -0.05) ? [{ ...tag, rankingScore: score }] : [];
+  }).slice(0, 3);
 }
 export function tagEmptyMessage(status?: string) {
-  return ({ single: '暂无其他词条可比较', tied: '表现接近', close: '表现接近', no_scores: '暂无可分析的成绩', no_tags: '相关谱面尚无标签' } as Record<string, string>)[status || ''] || '请升级服务器以使用词条分析';
+  return ({ single: '暂无其他词条可比较', tied: '表现接近', close: '表现接近', insufficient_evidence: '证据不足', ready: '暂无符合条件的词条', no_scores: '暂无可分析的成绩', no_tags: '相关谱面尚无标签' } as Record<string, string>)[status || ''] || '请升级服务器以使用词条分析';
 }
 export function radarScale(axes: AnalysisAxis[], tendency: boolean, max: number) {
   const values = axes.flatMap(a => a.score != null && Number.isFinite(a.score) ? [a.score] : []);

@@ -297,7 +297,8 @@ fn build_catalog_response_from_items(mut items: Vec<SongInfo>) -> SongCatalogRes
     get,
     path = "/songs/catalog",
     summary = "获取完整曲库",
-    description = "返回服务器当前完整曲库及稳定内容版本。支持 If-None-Match，曲库未变化时返回 304。",
+    description = "返回服务器当前完整曲库及稳定内容版本。支持 If-None-Match，曲库未变化时返回 304。scope=time-rewind 返回 2025-02-14 旧定数 CSV，与图片渲染共享热更新数据。",
+    params(("scope" = Option<String>, Query, description = "time-rewind：旧定数 CSV；省略：现行曲库 JSON")),
     responses(
         (status = 200, description = "完整曲库", body = SongCatalogResponse),
         (status = 304, description = "曲库内容未变化")
@@ -309,6 +310,9 @@ pub async fn get_song_catalog(
     Query(options): Query<std::collections::HashMap<String, String>>,
     request_headers: HeaderMap,
 ) -> axum::response::Response {
+    if options.get("scope").is_some_and(|value| value == "time-rewind") {
+        return crate::features::image::legacy_constants::catalog(request_headers).await;
+    }
     if options.get("practice").is_some_and(|value| parse_bool(value)) {
         return crate::features::practice::catalog(state.song_catalog.snapshot(), request_headers).await;
     }

@@ -32,6 +32,9 @@ data class AppAnnouncementFeed(
     val items: List<AppAnnouncement> = emptyList(),
 )
 
+@Serializable
+data class AppSponsors(val names: List<String>)
+
 internal fun AppAnnouncement.isDisplayable(): Boolean =
     id.isNotBlank() &&
         title.isNotBlank() &&
@@ -73,6 +76,7 @@ data class CustomRankingImageScore(
     val difficulty: String,
     val score: Int?,
     val accuracy: Double,
+    val isFullCombo: Boolean? = null,
 )
 
 enum class SongScoreImageStyle(val preferenceValue: String) {
@@ -362,6 +366,12 @@ data class SongInfo(
     val chartConstants: Map<String, Double> = emptyMap(),
     val chapter: String = "",
     val charts: List<SongChartInfo> = emptyList(),
+    val release: SongReleaseInfo? = null,
+)
+
+data class SongReleaseInfo(
+    val version: String,
+    val addedCharts: Map<String, String> = emptyMap(),
 )
 
 data class SongChartInfo(
@@ -384,9 +394,11 @@ data class SongScoreResult(
     val chapter: String = "",
     val charts: List<SongChartInfo> = emptyList(),
     val records: List<SongDifficultyScore>,
+    val release: SongReleaseInfo? = null,
 )
 
-internal const val PLAYER_LEADERBOARD_LIMIT = 3_000
+internal const val PLAYER_LEADERBOARD_LIMIT = 5_000
+internal const val PLAYER_LEADERBOARD_FIRST_PAGE_SIZE = 100
 
 @Serializable
 data class LeaderboardResponse(
@@ -405,6 +417,7 @@ data class LeaderboardEntry(
     val challengeModeRank: Int? = null,
     val score: Double,
     val updatedAt: String = "",
+    val sponsorHighlight: Boolean = false,
 )
 
 @Serializable
@@ -413,13 +426,19 @@ data class LeaderboardMe(
     val score: Double = 0.0,
     val total: Int = 0,
     val percentile: Double = 0.0,
+    val sponsorHighlight: Boolean = false,
 )
+
+@Serializable
+data class SponsorSettings(val isSponsor: Boolean = false, val showGoldNickname: Boolean = false)
 
 data class LeaderboardSnapshot(
     val entries: List<LeaderboardEntry>,
     val me: LeaderboardMe,
     val playerProfile: PlayerProfile?,
     val scoreSnapshot: B30Snapshot,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
 )
 
 data class SongDifficultyScore(

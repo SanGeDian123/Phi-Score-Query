@@ -88,7 +88,13 @@ fun customRankingScores(charts: List<CustomChartDraft>, ranking: String): List<C
             it.toIntOrNull()?.takeIf { value -> value in 0..1_000_000 }
                 ?: throw IllegalArgumentException("第 ${index + 1} 张谱面分数无效")
         }
-        CustomRankingImageScore(chart.songId, chart.difficulty, score, if (perfect) 100.0 else chart.accuracy.toDouble())
+        CustomRankingImageScore(
+            songId = chart.songId,
+            difficulty = chart.difficulty,
+            score = score,
+            accuracy = if (perfect) 100.0 else chart.accuracy.toDouble(),
+            isFullCombo = if (perfect || score == 1_000_000) true else chart.isFullCombo,
+        )
     }
     require(customRankingOrderValid(charts.mapIndexed { i, chart -> customRankingChartRks(chart, ranking, i) }, ranking)) { "请按单曲 RKS 降序排列" }
     return result

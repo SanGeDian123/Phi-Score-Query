@@ -96,4 +96,32 @@ class LeaderboardConsistencyTest {
             assertTrue(board.entries.isEmpty())
         }
     }
+
+    @Test fun `own rank beyond the loaded window does not block publishing the first page`() = runTest {
+        val firstPage = LeaderboardResponse(listOf(LeaderboardEntry(rank = 1, score = 16.4)), 5000, "next")
+        val result = fetchConsistentLeaderboard(snapshot(16.0), { firstPage }, {
+            LeaderboardMe(rank = 3400, total = 5000, score = 16.0)
+        })
+        assertEquals(listOf(1), result.entries.map { it.rank })
+        assertTrue(result.hasMore)
+        assertEquals("next", result.nextCursor)
+        assertEquals(3400, result.me.rank)
+    }
+
+    @Test fun `continuation keeps loaded ranks and stops at the public display cap`() {
+        val first = LeaderboardSnapshot(
+            List(4999) { LeaderboardEntry(rank = it + 1, score = 16.0) },
+            LeaderboardMe(total = 5200), null, snapshot(16.0), nextCursor = "next", hasMore = true,
+        )
+        val next = first.appendPage(LeaderboardResponse(listOf(
+            LeaderboardEntry(rank = 5000, score = 15.5),
+            LeaderboardEntry(rank = 5001, score = 15.4),
+        ), total = 5200))
+        assertEquals((1..5000).toList(), next.entries.map { it.rank })
+        assertFalse(next.hasMore)
+        assertEquals(first.me, next.me)
+        val empty = first.appendPage(LeaderboardResponse(total = 4999))
+        assertEquals(first.entries, empty.entries)
+        assertFalse(empty.hasMore)
+    }
 }

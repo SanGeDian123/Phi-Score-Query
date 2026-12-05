@@ -1,5 +1,5 @@
-use std::sync::{Arc, OnceLock};
-use crate::startup::chart_loader::{ChartConstantsMap, parse_chart_constants};
+use std::sync::Arc;
+use crate::startup::chart_loader::ChartConstantsMap;
 use crate::features::image::renderer::RenderRecord;
 
 pub(super) const P1_RULES_VERSION: &str = "p1-v2";
@@ -15,12 +15,7 @@ pub(super) fn select_phi(records: &[RenderRecord]) -> Option<&RenderRecord> {
     })
 }
 
-pub(super) fn constants() -> &'static Arc<ChartConstantsMap> {
-    static CONSTANTS: OnceLock<Arc<ChartConstantsMap>> = OnceLock::new();
-    CONSTANTS.get_or_init(|| Arc::new(parse_chart_constants(
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/difficulty_20250214.csv")).as_slice()
-    ).expect("bundled 20250214 constants must be valid")))
-}
+pub(super) fn constants() -> Arc<ChartConstantsMap> { super::super::legacy_constants::snapshot().constants.clone() }
 
 // Records are already sorted by chart RKS. Unfilled slots contribute zero.
 pub(super) fn ranking_rks(records: &[RenderRecord]) -> f64 {

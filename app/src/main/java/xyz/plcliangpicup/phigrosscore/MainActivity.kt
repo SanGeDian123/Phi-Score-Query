@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         appViewModel.stopSongCatalogSync()
+        if (!isChangingConfigurations) appViewModel.finishSponsorVisit()
         super.onStop()
     }
 

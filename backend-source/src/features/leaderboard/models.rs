@@ -51,6 +51,7 @@ pub struct LeaderboardTopItem {
     pub alias: Option<String>,
     /// 玩家昵称（来自当前 Token 绑定的游戏账号）
     pub nickname: Option<String>,
+    pub sponsor_highlight: bool,
     /// 当前游戏头像名称
     pub avatar: Option<String>,
     /// 课题模式等级原始数值
@@ -115,6 +116,7 @@ pub struct MeResponse {
     pub score: f64,
     pub total: i64,
     pub percentile: f64,
+    pub sponsor_highlight: bool,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -157,6 +159,7 @@ pub struct ProfileUpdateRequest {
 }))]
 pub struct PublicProfileResponse {
     pub alias: String,
+    pub sponsor_highlight: bool,
     pub score: f64,
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]

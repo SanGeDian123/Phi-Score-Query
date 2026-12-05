@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { SponsorNickname } from '../Support';
 import { CheckCircle2, Dices, LoaderCircle, RefreshCw, Trophy } from 'lucide-react';
 import { api } from '../api';
 import { Art, Confirm, Loading, PageHeader, Progress } from '../components';
@@ -11,7 +12,7 @@ const singleRules = '游戏开始时，每回合随机给出2条目标玩家的B
 const publicRules = '2名玩家准备后开始游戏，每回合随机给出2条对方玩家的B30成绩，玩家需根据B30数据提交对方玩家的RKS估计值。一轮游戏共5回合，每回合结束时，提交的答案与对方玩家的RKS准确值差值较小的一方获得1分。命中对方玩家的RKS准确值，或游戏结束时分数较高的一方获胜。\n\n每回合提供的B30数据不会重复。当第5回合结算满足平局条件时，进入第6回合。';
 
 function WinRow({ row }: { row: any }) {
-  return <div className={'guess-win-row' + (row.isMe ? ' is-me' : '')}><strong className={row.rank <= 3 ? 'accent' : 'muted'}>{row.rank}</strong><div><h3>{row.nickname}{row.isMe ? ' · 我' : ''}</h3><p className="muted">单人 {row.singleWins} · 匹配 {row.publicWins}</p></div><strong className="accent">{row.totalWins} 胜</strong></div>;
+  return <div className={'guess-win-row' + (row.isMe ? ' is-me' : '')}><strong className={row.rank <= 3 ? 'accent' : 'muted'}>{row.rank}</strong><div><h3><SponsorNickname name={row.nickname} sponsorHighlight={row.sponsorHighlight} />{row.isMe ? ' · 我' : ''}</h3><p className="muted">单人 {row.singleWins} · 匹配 {row.publicWins}</p></div><strong className="accent">{row.totalWins} 胜</strong></div>;
 }
 function WinBoard({ board, loading, error, refresh }: { board: any; loading: boolean; error: string; refresh: () => void }) {
   const [expanded, setExpanded] = useState(false);

@@ -38,6 +38,7 @@ internal fun RksCalculatorDraft.importOwnRanking(snapshot: B30Snapshot, ranking:
         chartConstant = chartConstant?.let(::importDecimal).orEmpty(),
         score = score.toString(),
         accuracy = importDecimal(accuracy),
+        isFullCombo = isFullCombo,
     )
     val charts = List(CUSTOM_RANKING_SLOT_COUNT) { index ->
         (if (index < 3) perfect.getOrNull(index) else main.getOrNull(index - 3))

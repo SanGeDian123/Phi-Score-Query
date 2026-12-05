@@ -9,6 +9,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MusicGameApiTest {
+    @Test fun cancelledAnswerDoesNotWaitForTheOldTimeoutOrReplayTheMutation() = kotlinx.coroutines.runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            val api = PhiApiClient(server.url("/").toString(), Json { ignoreUnknownKeys = true })
+            val job = async { api.musicGameAction("token", "g", "answer", "Reimei", expectedRound = 2) }
+            val request = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS) }
+            assertNotNull(request)
+            assertEquals(2, Json.parseToJsonElement(request!!.body.readUtf8()).jsonObject["expectedRound"]?.jsonPrimitive?.int)
+            val start = System.nanoTime()
+            job.cancel(); job.join()
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 1500)
+            assertEquals(1, server.requestCount)
+        }
+    }
+    @Test fun expiredStatusActionAndArtworkPreserveTheValidationError() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            repeat(3) { server.enqueue(MockResponse().setResponseCode(422).setBody("""{"detail":"参数校验错误: 对局不存在或已过期"}""")) }
+            val api = PhiApiClient(server.url("/").toString(), Json { ignoreUnknownKeys = true })
+            val calls: List<suspend () -> Unit> = listOf(
+                { api.fetchMusicGame("token", "expired") },
+                { api.musicGameAction("token", "expired", "leave") },
+                { api.fetchMusicGameArtworkSource("token", "expired", 1) },
+            )
+            for (call in calls) {
+                try { call(); fail("Expired game should fail") }
+                catch (error: ApiException) {
+                    assertEquals(422, error.statusCode)
+                    assertTrue(error.message.contains("对局不存在或已过期"))
+                }
+            }
+            assertEquals(3, server.requestCount)
+        }
+    }
+
     @Test fun fullArtworkRetriesTransientFailuresWithoutRefetchingOtherGameData() = runTest {
         MockWebServer().use { server ->
             server.start()
@@ -47,14 +83,17 @@ class MusicGameApiTest {
             api.createMusicGame("token", "letter", "single", 3)
             val solo = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
             assertEquals(3, solo["songCount"]?.jsonPrimitive?.int)
-            api.createMusicGame("token", "guess", "room", 10, 4)
+            api.createMusicGame("token", "guess", "room", 10, 4, listOf("Chapter 5", "HyuN"))
             val room = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
             assertEquals("room", room["mode"]?.jsonPrimitive?.content)
             assertEquals(4, room["maxPlayers"]?.jsonPrimitive?.int)
+            assertEquals(listOf("Chapter 5", "HyuN"), room["scopes"]?.jsonArray?.map { it.jsonPrimitive.content })
+            assertEquals(true, room["rematchEnabled"]?.jsonPrimitive?.boolean)
             api.joinMusicGame("token", "628419")
             val join = server.takeRequest()
             assertEquals("/api/v2/games/music/join/628419", join.path)
             assertEquals("Bearer token", join.getHeader("Authorization"))
+            assertEquals(true, Json.parseToJsonElement(join.body.readUtf8()).jsonObject["rematchEnabled"]?.jsonPrimitive?.boolean)
         }
     }
     @Test fun timeLeaderboardPreservesCountAndWinBoardDecodesZero() = runTest {
@@ -77,7 +116,7 @@ class MusicGameApiTest {
             server.start()
             server.enqueue(MockResponse().setBody("""{"gameId":"g","kind":"guess","phase":"loading","round":2,"artworkReady":true,"players":[{"seat":1,"nickname":"凉皮","avatar":"Glaciaxion","isMe":true}]}"""))
             val api = PhiApiClient(server.url("/").toString(), Json { ignoreUnknownKeys = true })
-            val status = api.musicGameAction("token", "g", "artwork_ready", slot = 2)
+            val status = api.musicGameAction("token", "g", "artwork_ready", slot = 2, expectedMatch = 3)
             assertEquals("凉皮", status.players.single().nickname)
             assertEquals("Glaciaxion", status.players.single().avatar)
             assertTrue(status.artworkReady)
@@ -87,6 +126,7 @@ class MusicGameApiTest {
             val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
             assertEquals("artwork_ready", body["action"]?.jsonPrimitive?.content)
             assertEquals(2, body["slot"]?.jsonPrimitive?.int)
+            assertEquals(3, body["expectedMatch"]?.jsonPrimitive?.int)
         }
     }
 

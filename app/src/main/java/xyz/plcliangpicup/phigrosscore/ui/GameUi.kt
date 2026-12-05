@@ -137,7 +137,8 @@ internal fun GameAvatar(avatar: String?, nickname: String, modifier: Modifier = 
 
 @Composable
 internal fun GameMatchWaiting(seconds: Long, modifier: Modifier = Modifier, selfAvatar: String? = null,
-    opponentAvatar: String? = null, selfName: String = "", opponentName: String = "", matched: Boolean = false) {
+    opponentAvatar: String? = null, selfName: String = "", opponentName: String = "", matched: Boolean = false,
+    selfSponsorHighlight: Boolean = false, opponentSponsorHighlight: Boolean = false) {
     val transition = rememberInfiniteTransition(label = "public-match-search")
     val pulse by transition.animateFloat(.94f, 1.06f, infiniteRepeatable(appTween(900), RepeatMode.Reverse), label = "match-pulse")
     val glow by transition.animateFloat(.08f, .2f, infiniteRepeatable(appTween(1100), RepeatMode.Reverse), label = "match-glow")
@@ -162,7 +163,8 @@ internal fun GameMatchWaiting(seconds: Long, modifier: Modifier = Modifier, self
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 GameAvatar(selfAvatar, selfName, Modifier.size(80.dp))
-                if (selfName.isNotBlank()) Text(selfName, fontSize = 12.sp, maxLines = 1, modifier = Modifier.widthIn(max = 100.dp))
+                if (selfName.isNotBlank()) SponsorNickname(selfName, selfSponsorHighlight,
+                    Modifier.widthIn(max = 100.dp), style = MaterialTheme.typography.bodySmall)
             }
             Box(Modifier.size(40.dp).graphicsLayer { scaleX = pulse; scaleY = pulse }, contentAlignment = Alignment.Center) {
                 if (!matched) CircularProgressIndicator(Modifier.fillMaxSize(), strokeWidth = 2.dp, color = AppAccent)
@@ -175,7 +177,10 @@ internal fun GameMatchWaiting(seconds: Long, modifier: Modifier = Modifier, self
                         Box(contentAlignment = Alignment.Center) { Text("?", fontFamily = AppNumericFont, fontSize = 28.sp, color = AppAccent) }
                     }
                 }
-                if (selfName.isNotBlank()) Text(if (revealOpponent) opponentName else " ", fontSize = 12.sp, maxLines = 1, modifier = Modifier.widthIn(max = 100.dp))
+                if (selfName.isNotBlank()) SponsorNickname(
+                    if (revealOpponent) opponentName else " ", revealOpponent && opponentSponsorHighlight,
+                    Modifier.widthIn(max = 100.dp), style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
         if (!matched) {

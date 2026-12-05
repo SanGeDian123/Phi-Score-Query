@@ -4,24 +4,24 @@ use std::{collections::HashMap, fmt::Write, path::Path};
 use crate::rks_contract::engine::PushAccHint;
 use crate::{error::AppError, features::image::Theme};
 use super::{PlayerStats, RenderRecord, MAIN_FONT_NAME};
-use super::bn_background::select_random_background;
+use super::bn_background::phi_background;
 use super::bn_card_cover::resolve_card_cover_href;
 use super::resources::get_scaled_image_data_uri;
 use super::resource_fonts::PHI_PLUGIN_FONT_NAME;
 use super::svg_error::svg_fmt_error;
 use super::text::escape_xml;
 
-pub(super) fn generate<S: std::hash::BuildHasher>(scores: &[RenderRecord], stats: &PlayerStats, push_map: Option<&HashMap<String, PushAccHint, S>>, theme: Theme,
+pub(super) fn generate<S: std::hash::BuildHasher>(scores: &[RenderRecord], stats: &PlayerStats, push_map: Option<&HashMap<String, PushAccHint, S>>, _theme: Theme,
     embed: bool, public_base: Option<&str>) -> Result<String, AppError> {
     let is_p30 = stats.image_title == "P30";
     let row_count = if is_p30 { scores.len().div_ceil(2) } else { (scores.len() + 1).div_ceil(2) };
     let height = (230 + row_count.saturating_sub(1) * 108 + 64 + 100 + 70) as u32;
-    let bg = select_random_background(&theme, embed, public_base, 800, height, "#fff".into());
+    let (background, _) = phi_background(embed, public_base, 800, height, false);
     let mut svg = String::with_capacity(100_000);
     writeln!(svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="{height}" viewBox="0 0 800 {height}">
 <defs><style>text{{font-family:'{PHI_PLUGIN_FONT_NAME}','{MAIN_FONT_NAME}',sans-serif;fill:#fff}} .meta{{font-size:16px}} .digits{{font-family:'{PHI_PLUGIN_FONT_NAME}','{MAIN_FONT_NAME}';font-size:24px}} </style>
 <clipPath id="old-icon"><rect x="14" y="56" width="118" height="118" rx="28"/></clipPath></defs><rect width="800" height="{height}" fill="#12212f"/>"##).map_err(svg_fmt_error)?;
-    if let Some(href) = bg.image_href {
+    if let Some(href) = background {
         writeln!(svg, r##"<image href="{}" width="800" height="{height}" preserveAspectRatio="xMidYMid slice"/><rect width="800" height="{height}" fill="#000" opacity=".25"/>"##, escape_xml(&href)).map_err(svg_fmt_error)?;
     }
     writeln!(svg, r##"<path d="M0 40 H456 L410.4 190 H0 Z" fill="#000" opacity=".5"/><path d="M455.4 47.5 H800 V182.5 H412.8 Z" fill="#000" opacity=".5"/><path d="M456 40 L412.8 190" stroke="#fff" stroke-width="2"/>"##).map_err(svg_fmt_error)?;

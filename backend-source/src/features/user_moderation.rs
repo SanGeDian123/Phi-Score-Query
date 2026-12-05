@@ -25,6 +25,7 @@ pub fn router() -> Router<AppState> {
         .route("/users/me/moderation/status", post(user_status))
         .route("/users/me/moderation/appeals", post(submit_appeal))
         .route("/admin/users/management/search", get(admin_search_users))
+        .route("/admin/users/management/sponsor", post(admin_set_sponsor))
         .route("/admin/users/management/restricted", get(admin_list_restricted_users))
         .route(
             "/admin/users/management/restriction",
@@ -364,6 +365,7 @@ struct AdminUser {
     user_hash: String,
     alias: Option<String>,
     nickname: Option<String>,
+    is_sponsor: bool,
     avatar: Option<String>,
     rks: f64,
     challenge_mode_rank: Option<i64>,
@@ -383,6 +385,7 @@ fn admin_user_from_row(row: sqlx::sqlite::SqliteRow) -> AdminUser {
         user_hash: row.try_get("user_hash").unwrap_or_default(),
         alias: row.try_get("alias").unwrap_or(None),
         nickname: row.try_get("nickname").unwrap_or(None),
+        is_sponsor: row.try_get("is_sponsor").unwrap_or(false),
         avatar: avatar_is_official(row.try_get("avatar").unwrap_or(None)),
         rks: row.try_get("rks").unwrap_or(0.0),
         challenge_mode_rank: row.try_get("challenge_mode_rank").unwrap_or(None),
@@ -413,7 +416,7 @@ async fn admin_search_users(
     let escaped = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let pattern = format!("%{escaped}%");
     let rows = sqlx::query(
-        "SELECT up.user_hash, up.alias, up.nickname, up.avatar, up.challenge_mode_rank,
+        "SELECT up.user_hash, up.alias, up.nickname, up.avatar, up.challenge_mode_rank, up.is_sponsor,
            COALESCE(lr.total_rks,0.0) AS rks,
            CASE WHEN lr.user_hash IS NOT NULL AND up.is_public=1 AND lr.is_hidden=0
              AND NOT EXISTS (SELECT 1 FROM publicly_restricted_users px WHERE px.user_hash=lr.user_hash)
@@ -538,7 +541,7 @@ async fn admin_list_restricted_users(
     let page_count = ((total + i64::from(page_size) - 1) / i64::from(page_size)).max(1);
     let page = query.page.unwrap_or(1).clamp(1, page_count.min(u32::MAX as i64) as u32);
     let list_sql = format!(
-        "SELECT up.user_hash, up.alias, up.nickname, up.avatar, up.challenge_mode_rank,
+        "SELECT up.user_hash, up.alias, up.nickname, up.avatar, up.challenge_mode_rank, up.is_sponsor,
            COALESCE(lr.total_rks,0.0) AS rks, NULL AS leaderboard_rank,
            CASE WHEN ph.user_hash IS NOT NULL THEN 1 ELSE 0 END AS public_active,
            ph.reason AS public_reason, ph.expires_at AS public_expires_at,
@@ -567,6 +570,36 @@ async fn admin_list_restricted_users(
         .collect();
     transaction.commit().await.map_err(db)?;
     Ok(Json(RestrictedUsersResponse { items, total, page, page_size, counts }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSponsorRequest {
+    user_hash: String,
+    is_sponsor: bool,
+}
+
+async fn admin_set_sponsor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SetSponsorRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let actor = admin(&headers)?;
+    let user_hash = request.user_hash.trim();
+    if user_hash.is_empty() || user_hash.len() > 128 {
+        return Err(AppError::Validation("用户标识无效".into()));
+    }
+    let is_sponsor: bool = sqlx::query_scalar(
+        "UPDATE user_profile SET is_sponsor=? WHERE user_hash=? RETURNING is_sponsor",
+    )
+    .bind(request.is_sponsor)
+    .bind(user_hash)
+    .fetch_optional(pool(&state)?)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| AppError::NotFound("未找到该用户资料".into()))?;
+    tracing::info!(%actor, is_sponsor, "admin set sponsor status");
+    Ok(Json(serde_json::json!({ "isSponsor": is_sponsor })))
 }
 
 #[derive(Debug, Deserialize)]

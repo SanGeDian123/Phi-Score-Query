@@ -2,24 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { sealSession } from '../server/session.mjs';
 import { createMockBackend } from './mock-backend.mjs';
 const root = new URL('..', import.meta.url), { server, history } = createMockBackend();
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const apiPort = server.address().port, webPort = 4518;
+const release = JSON.parse(await readFile(new URL('../release.config.json', import.meta.url), 'utf8'));
 const fixtureDir = await mkdtemp(join(process.env.PSQ_TEST_DIR || process.env.TEMP, 'psq-closed-'));
 const accessConfig = join(fixtureDir, 'access.config.json');
 await writeFile(accessConfig, JSON.stringify({ newWebLogins: false, openAfterCountdown: false, websitePreviewPath: '/preview/', countdownTarget: '2026-10-11T12:00:00+08:00' }));
-const child = spawn(process.execPath, ['server/index.mjs'], { cwd: root, env: { ...process.env, PSQ_API_ORIGIN: 'http://127.0.0.1:' + apiPort, PSQ_PORT: String(webPort), PSQ_COOKIE_SECRET: 'isolated-test-key-never-used-in-production', PSQ_LOCAL_HTTP: '1', PSQ_PUBLIC_ORIGIN: '', PSQ_ACCESS_CONFIG: accessConfig, PSQ_BUILD_DIR: process.env.PSQ_BUILD_DIR || 'D:\\PSQWebBuild\\dist' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const child = spawn(process.execPath, ['server/index.mjs'], { cwd: root, env: { ...process.env, PSQ_API_ORIGIN: 'http://127.0.0.1:' + apiPort, PSQ_PORT: String(webPort), PSQ_COOKIE_SECRET: 'isolated-test-key-never-used-in-production', PSQ_LOCAL_HTTP: '1', PSQ_PUBLIC_ORIGIN: '', PSQ_ACCESS_CONFIG: accessConfig, PSQ_BUILD_DIR: process.env.PSQ_BUILD_DIR || fileURLToPath(new URL('../dist/', import.meta.url)) }, stdio: ['ignore', 'pipe', 'pipe'] });
 const ready = new Promise((resolve, reject) => { child.stdout.on('data', data => { if (String(data).includes('ready:')) resolve(); }); child.once('exit', code => reject(new Error('Test server exited: ' + code))); child.stderr.on('data', data => reject(new Error(String(data)))); });
 await ready;
 const base = 'http://127.0.0.1:' + webPort;
 const headers = { 'X-PSQ-Request': '1', 'Content-Type': 'application/json' };
 test('closed web beta preserves existing sessions, refresh, proxy APIs and private page access', async t => {
   t.after(async () => { child.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
-  const health = await fetch(base + '/api/health').then(r => r.json()); assert.equal(health.productVersion, 'Pre-0.9.8.1');
+  const health = await fetch(base + '/api/health').then(r => r.json()); assert.equal(health.productVersion, release.productVersion);
   assert.equal((await fetch(base + '/api/backend/save', { method: 'POST', headers, body: '{}' })).status, 401);
   assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
   assert.equal((await fetch(base + '/api/auth/login', { method: 'POST', headers: { ...headers, Origin: 'https://another-origin.test' }, body: '{}' })).status, 403);
@@ -42,6 +44,24 @@ test('closed web beta preserves existing sessions, refresh, proxy APIs and priva
     assert.equal((await fetch(base + '/app/', { headers: { Cookie: 'psq_session=' + invalid }, redirect: 'manual' })).status, 302);
   }
   const auth = { ...headers, Cookie: cookie };
+  await t.test('signup order, daily time ranking and sponsor roster use the authenticated proxy', async () => {
+    const sign = await fetch(base + '/api/backend/checkin', { method: 'POST', headers: auth, body: '{}' });
+    assert.equal(sign.status, 200);
+    const checkin = await sign.json();
+    assert.equal(checkin.dailyOrder, 1);
+    const daily = await fetch(base + '/api/backend/checkin/leaderboard?sort=time', { headers: auth });
+    assert.equal(daily.status, 200);
+    const timeBoard = await daily.json();
+    assert.equal(timeBoard.serverDate, checkin.serverDate);
+    assert.equal(timeBoard.items[0].rank, checkin.dailyOrder);
+    assert.ok(Number.isInteger(timeBoard.items[0].checkedInAt));
+    const cumulative = await fetch(base + '/api/backend/checkin/leaderboard', { headers: auth }).then(r => r.json());
+    assert.equal(cumulative.items[0].totalDays, 45);
+    const sponsors = await fetch(base + '/api/backend/app/sponsors', { headers: auth });
+    assert.equal(sponsors.status, 200);
+    assert.equal((await sponsors.json()).names.length, 1);
+    assert.equal((await fetch(base + '/api/backend/bp/rooms', { method: 'POST', headers: auth, body: '{}' })).status, 404);
+  });
   await t.test('analysis exports and music games forward auth, binary bytes and raw answers', async () => {
     assert.equal((await fetch(base + '/api/backend/games/music/music-test/artwork')).status,401);
     const image=await fetch(base + '/api/backend/analysis/comprehensive/image?format=png&width=2048',{headers:auth});

@@ -1,7 +1,7 @@
 import { best, chartRks, perfect, type Score, type Song } from './core';
-export interface CustomChart { songId: string; difficulty: string; accuracy: string; score: string }
+export interface CustomChart { songId: string; difficulty: string; accuracy: string; score: string; isFullCombo?: boolean }
 export interface CustomRow { sourceIndex: number; mirrored?: boolean }
-export const emptyChart = (): CustomChart => ({ songId: '', difficulty: '', accuracy: '', score: '' });
+export const emptyChart = (): CustomChart => ({ songId: '', difficulty: '', accuracy: '', score: '', isFullCombo: undefined });
 export function customValues(charts: CustomChart[], songs: Song[], ranking: string) {
   return charts.map((c, i) => {
     const constant = songs.find(s => s.id === c.songId)?.chartConstants[c.difficulty.toLowerCase() as keyof Song['chartConstants']];
@@ -46,7 +46,12 @@ export function customScores(charts: CustomChart[], rows: CustomRow[], songs: So
     const isPerfect = ranking === 'p30' || i < 3;
     const score = isPerfect ? 1000000 : c.score === '' ? undefined : Number(c.score);
     if (score !== undefined && (!Number.isInteger(score) || score < 0 || score > 1000000)) throw new Error('第 ' + (i + 1) + ' 张谱面分数无效');
-    return { song: c.songId, difficulty: c.difficulty, acc: isPerfect ? 100 : Number(c.accuracy), ...(score === undefined ? {} : { score }) };
+    const isFullCombo = isPerfect || score === 1000000 ? true : c.isFullCombo;
+    return {
+      song: c.songId, difficulty: c.difficulty, acc: isPerfect ? 100 : Number(c.accuracy),
+      ...(score === undefined ? {} : { score }),
+      ...(isFullCombo === undefined ? {} : { isFullCombo }),
+    };
   });
 }
 export function importRanking(records: Score[], ranking: string): CustomChart[] {
@@ -56,6 +61,6 @@ export function importRanking(records: Score[], ranking: string): CustomChart[] 
   const main = best(eligible.filter(r => !keys.has(r.songId + ':' + r.difficulty)), 33);
   return Array.from({ length: 36 }, (_, i) => {
     const r = i < 3 ? top[i] : main[i - 3];
-    return r ? { songId: r.songId, difficulty: r.difficulty, accuracy: String(r.accuracy), score: String(r.score) } : emptyChart();
+    return r ? { songId: r.songId, difficulty: r.difficulty, accuracy: String(r.accuracy), score: String(r.score), isFullCombo: r.isFullCombo } : emptyChart();
   });
 }

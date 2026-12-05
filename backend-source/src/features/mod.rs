@@ -2,6 +2,8 @@ pub mod checkin;
 pub mod chart_tags;
 pub mod media_preview;
 pub mod auth;
+pub mod app_sponsors;
+pub mod ban_pick;
 pub mod health;
 pub mod image;
 pub mod leaderboard;

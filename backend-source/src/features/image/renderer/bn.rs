@@ -23,7 +23,7 @@ use super::{AvgAcc, PlayerStats, RenderRecord, phi_plugin, template_bn};
 
 // --- SVG 生成函数 ---
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[allow(clippy::trivially_copy_pass_by_ref, clippy::too_many_arguments)]
 pub(crate) fn generate_svg_string_with_avg_acc<S>(
     scores: &[RenderRecord],
     stats: &PlayerStats,
@@ -35,6 +35,7 @@ pub(crate) fn generate_svg_string_with_avg_acc<S>(
     // 外部模板 ID：对应 `resources/templates/image/bn/{id}.svg.jinja`（为空则使用内置手写 SVG 实现）。
     template_id: Option<&str>,
     avg_acc: &[Option<AvgAcc>],
+    header_status: &[String],
     show_classic_minimal_analysis: bool,
 ) -> Result<String, AppError>
 where
@@ -51,6 +52,8 @@ where
             *theme,
             embed_images,
             public_illustration_base_url,
+            avg_acc,
+            header_status,
         );
     }
     let analysis = show_classic_minimal_analysis

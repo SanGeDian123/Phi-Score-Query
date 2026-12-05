@@ -26,7 +26,7 @@ static ANALYSIS_CACHE: LazyLock<moka::future::Cache<String, Analysis>> = LazyLoc
         .time_to_live(Duration::from_secs(60))
         .build()
 });
-const ALGORITHM: &str = "best30-tags-v4-full-save";
+const ALGORITHM: &str = "best30-tags-v6-tag-rankings";
 fn db(e: sqlx::Error) -> AppError {
     AppError::Internal(format!("chart tags: {e}"))
 }
@@ -674,38 +674,65 @@ fn compute_with_pool(
                 confidence(t)))
         }).collect()
     }).collect();
+    // Relative requirements use confidence-adjusted totals within this chart.
+    // The axis score still uses the original, unadjusted mapping mass as its denominator.
+    let chart_weights: Vec<_> = chart_tags.iter().map(|tags| {
+        let mut totals = HashMap::new();
+        let mut mass = 0.0;
+        for (_, tag, confidence) in tags {
+            for (axis, mapping) in &tag.weights {
+                if dimension_ids.contains(axis.as_str()) {
+                    *totals.entry(axis.as_str()).or_insert(0.0) += confidence * mapping;
+                    mass += mapping;
+                }
+            }
+        }
+        let total: f64 = c.dimensions.iter().filter_map(|d| totals.get(d.id.as_str())).sum();
+        let highest = totals.values().copied().fold(0.0, f64::max);
+        (totals, mass, total, highest)
+    }).collect();
+    let mut voters_by_tag = HashMap::new();
+    for (song, diff, tag, user) in supporters {
+        voters_by_tag.entry((song.as_str(), diff.as_str(), tag.as_str()))
+            .or_insert_with(Vec::new).push(user.as_str());
+    }
     for d in &c.dimensions {
         let mut weighted = 0.0;
         let mut weight = 0.0;
         let mut reps = vec![];
         let mut users = HashSet::new();
-        for (sample, tags) in samples.iter().zip(&chart_tags) {
-            let mut w: f64 = 0.0;
-            let mass: f64 = tags.iter().flat_map(|(_,tag,_)| tag.weights.iter())
-                .filter(|(id,_)| dimension_ids.contains(id.as_str())).map(|(_,w)| *w).sum();
-            for (t, tag, confidence) in tags {
-                if let Some(mapping) = tag.weights.get(&d.id) {
-                    w += confidence * mapping;
-                    for (sid, diff, tid, uid) in supporters {
-                        if sid == &t.song_id && diff == &t.difficulty && tid == &t.tag_id {
-                            users.insert(uid);
-                        }
+        let mut candidates = Vec::new();
+        for ((sample, tags), (totals, mass, total, highest)) in samples.iter().zip(&chart_tags).zip(&chart_weights) {
+            let Some(raw) = totals.get(d.id.as_str()) else { continue };
+            let w = raw / mass;
+            let mut chart_users = HashSet::new();
+            for (t, tag, _) in tags {
+                if tag.weights.contains_key(&d.id) {
+                    let key = (t.song_id.as_str(), t.difficulty.as_str(), t.tag_id.as_str());
+                    if let Some(voters) = voters_by_tag.get(&key) {
+                        chart_users.extend(voters.iter().copied());
                     }
                 }
             }
-            if mass > 0.0 { w /= mass; }
-            if w > 0.0 {
-                covered.insert((&sample.song_id, &sample.difficulty));
-                weighted += w * sample.rks;
-                weight += w;
-                reps.push(Contribution { chart: Representative {
-                    song_id: sample.song_id.clone(),
-                    song_name: sample.song_name.clone(),
-                    difficulty: sample.difficulty.clone(),
-                    rks: sample.rks,
-                }, weight: w });
+            users.extend(chart_users.iter().copied());
+            let share = raw / total;
+            let relative = raw / highest;
+            const EPS: f64 = 1e-12;
+            if chart_users.len() >= 2 && share + EPS >= 0.30 && relative + EPS >= 0.60 {
+                candidates.push((relative + EPS >= 1.0, share, sample));
             }
+            covered.insert((&sample.song_id, &sample.difficulty));
+            weighted += w * sample.rks;
+            weight += w;
+            reps.push(Contribution { chart: representative(sample), weight: w });
         }
+        candidates.sort_by(|(primary_a, share_a, a), (primary_b, share_b, b)| {
+            primary_b.cmp(primary_a)
+                .then_with(|| b.rks.total_cmp(&a.rks))
+                .then_with(|| share_b.total_cmp(share_a))
+                .then_with(|| a.song_id.cmp(&b.song_id))
+                .then_with(|| a.difficulty.cmp(&b.difficulty))
+        });
         let count = reps.len();
         reps.sort_by(|a, b| {
             b.chart.rks
@@ -720,7 +747,7 @@ fn compute_with_pool(
             sample_count: count,
             supporter_count: users.len(),
             preliminary: count < 3 || users.len() < 3,
-            representatives: reps.iter().take(3).map(|r| r.chart.clone()).collect(),
+            representatives: candidates.iter().take(3).map(|(_, _, s)| representative(s)).collect(),
             contributors: reps,
         });
     }
@@ -781,7 +808,6 @@ fn detail_tags(c: &Catalog, tallies: &[Tally], pool: &[Sample],
     pool.sort_by(|a,b| b.rks.total_cmp(&a.rks).then(a.song_id.cmp(&b.song_id)).then(a.difficulty.cmp(&b.difficulty)));
     let mut seen = HashSet::new();
     pool.retain(|s| seen.insert((s.song_id.as_str(),s.difficulty.as_str())));
-    let fallback = pool.iter().take(30).map(|s| s.rks).sum::<f64>() / pool.len().min(30).max(1) as f64;
     let mut covered = HashSet::new();
     let mut stats = Vec::new();
     for tag in c.tags.iter().filter(|t| t.active) {
@@ -802,16 +828,15 @@ fn detail_tags(c: &Catalog, tallies: &[Tally], pool: &[Sample],
                 (other.constant - sample.constant).abs() <= 0.3 + 1e-9
                 && !votes.contains_key(&(other.song_id.as_str(),other.difficulty.as_str(),tag.id.as_str()))
             }).take(5).collect();
-            let baseline = if neighbors.len() >= 3 {
-                neighbors.iter().map(|s| (s.rks / s.constant).clamp(0.0,1.0)).sum::<f64>()
-                    / neighbors.len() as f64 * sample.constant
+            if neighbors.len() >= 3 {
+                let baseline = neighbors.iter().map(|s| (s.rks / s.constant).clamp(0.0,1.0)).sum::<f64>()
+                    / neighbors.len() as f64 * sample.constant;
+                delta += (sample.rks - baseline) * w;
             } else {
                 matched = false;
-                fallback.min(sample.constant)
-            };
+            }
             sum += sample.rks * w;
             mass += w;
-            delta += (sample.rks - baseline) * w;
             covered.insert((sample.song_id.as_str(),sample.difficulty.as_str()));
             for (sid,diff,tid,uid) in supporters {
                 if sid == &sample.song_id && diff == &sample.difficulty && tid == &tag.id { users.insert(uid); }
@@ -821,26 +846,25 @@ fn detail_tags(c: &Catalog, tallies: &[Tally], pool: &[Sample],
             sample_count: chosen.len(), supporter_count: users.len(),
             preliminary: chosen.len() < 3 || users.len() < 3 || !matched,
             // Two neutral pseudo-observations shrink scarce or disputed evidence toward zero.
-            ranking_score: delta / (mass + 2.0), difficulty_matched: matched,
+            ranking_score: if matched { delta / (mass + 2.0) } else { 0.0 }, difficulty_matched: matched,
             representatives: chosen.iter().map(|(s,_)| representative(s)).collect() });
     }
     stats.sort_by(|a,b| b.ranking_score.total_cmp(&a.ranking_score).then(a.id.cmp(&b.id)));
-    let mut strong = vec![];
-    let mut weak = vec![];
-    let status = match stats.len() {
-        0 => if pool.is_empty() { "no_scores" } else { "no_tags" },
-        1 => "single",
-        n => {
-            let spread = stats[0].ranking_score - stats[n-1].ranking_score;
-            if spread <= 1e-9 { "tied" } else {
-                let mut k = (n / 2).min(3);
-                // A tied boundary must not be arbitrarily split across strong/weak panels.
-                while k > 1 && (stats[k-1].ranking_score-stats[n-k].ranking_score).abs() <= 1e-9 { k -= 1; }
-                strong = stats.iter().take(k).map(|t| t.id.clone()).collect();
-                weak = stats.iter().rev().take(k).map(|t| t.id.clone()).collect();
-                if spread < 0.05 { "close" } else { "ready" }
-            }
-        }
+    const MIN_RKS_DELTA: f64 = 0.05;
+    let strong: Vec<_> = stats.iter()
+        .filter(|tag| !tag.preliminary && tag.ranking_score >= MIN_RKS_DELTA)
+        .take(3).map(|tag| tag.id.clone()).collect();
+    let weak: Vec<_> = stats.iter().rev()
+        .filter(|tag| !tag.preliminary && tag.ranking_score <= -MIN_RKS_DELTA)
+        .take(3).map(|tag| tag.id.clone()).collect();
+    let status = if stats.is_empty() {
+        if pool.is_empty() { "no_scores" } else { "no_tags" }
+    } else if !strong.is_empty() || !weak.is_empty() {
+        "ready"
+    } else if stats.iter().any(|tag| !tag.preliminary) {
+        "close"
+    } else {
+        "insufficient_evidence"
     };
     (stats, strong, weak, status.into(), covered.len())
 }
@@ -1802,7 +1826,11 @@ mod tests {
         let tally=|tag:&str| Tally{song_id:"a".into(),difficulty:"IN".into(),tag_id:tag.into(),agree:3,disagree:0,mine:0};
         let mut votes=vec![tally("stream"),tally("burst"),tally("endurance"),tally("triple")];
         votes.push(tally("stream")); // A repeated DTO does not create another tag.
-        let result=compute(&c,&votes,&samples,&[],19.0);
+        let supporters: Vec<_> = votes.iter().flat_map(|vote| ["a","b","c"].map(|uid|
+            (vote.song_id.clone(), vote.difficulty.clone(), vote.tag_id.clone(), uid.into()))).collect();
+        let result=compute(&c,&votes,&samples,&supporters,19.0);
+        assert_eq!(result.axes[1].representatives.len(), 1);
+        assert!(result.axes[3].representatives.is_empty());
         assert!((result.axes[1].contributors[0].weight-0.45).abs()<1e-10);
         assert!((result.axes[3].contributors[0].weight-0.15).abs()<1e-10);
         assert_eq!(result.axes[1].score,Some(16.0));
@@ -1818,13 +1846,53 @@ mod tests {
         assert!(result.tag_stats.iter().all(|t|t.id!="burst"));
     }
     #[test]
+    fn representatives_check_both_shares_distinct_voters_and_primary_priority() {
+        let mut catalog = defaults();
+        let mut samples = Vec::new();
+        let mut votes = Vec::new();
+        let mut supporters = Vec::new();
+        for (id, reading, stamina, aim, rks) in [
+            ("minor", 0.30, 0.70, 0.0, 18.0), ("secondary", 0.45, 0.55, 0.0, 17.0),
+            ("boundary", 0.30, 0.50, 0.20, 16.0), ("tie", 0.5, 0.5, 0.0, 15.0),
+            ("solo", 1.0, 0.0, 0.0, 15.0), ("one-voter", 1.0, 0.0, 0.0, 19.0),
+        ] {
+            samples.push(Sample {song_id:id.into(), song_name:id.into(), difficulty:"IN".into(), constant:19.0, rks});
+            for suffix in ["a","b"] {
+                let mut tag = catalog.tags[0].clone();
+                tag.id = format!("{id}-{suffix}");
+                tag.weights = [("reading",reading),("stamina",stamina),("aim",aim)].into_iter()
+                    .filter(|(_, weight)| *weight > 0.0).map(|(axis,w)| (axis.into(),w)).collect();
+                let voters = if id == "one-voter" { &["u1"][..] } else { &["u1","u2"][..] };
+                votes.push(Tally {song_id:id.into(), difficulty:"IN".into(), tag_id:tag.id.clone(),
+                    agree:voters.len() as i64, disagree:0, mine:0});
+                supporters.extend(voters.iter().map(|uid| (id.into(),"IN".into(),tag.id.clone(),(*uid).into())));
+                catalog.tags.push(tag);
+            }
+        }
+        let result = compute(&catalog, &votes, &samples, &supporters, 19.0);
+        let reading = &result.axes[0];
+        assert_eq!(reading.sample_count, 6);
+        assert_eq!(reading.representatives.iter().map(|r| r.song_id.as_str()).collect::<Vec<_>>(),
+            ["solo","tie","secondary"]);
+        // With the first three slots removed, only the exact 30% / 60% boundary qualifies.
+        samples.retain(|s| matches!(s.song_id.as_str(), "minor" | "boundary" | "one-voter"));
+        let result = compute(&catalog, &votes, &samples, &supporters, 19.0);
+        assert_eq!(result.axes[0].representatives.len(), 1);
+        assert_eq!(result.axes[0].representatives[0].song_id, "boundary");
+    }
+
+    #[test]
     fn detail_tag_rankings_are_reliable_disjoint_and_not_dimension_names() {
         let c=defaults();
         let mut samples=vec![];let mut votes=vec![];let mut users=vec![];
         for (i,tag) in ["speed","lines","hidden","stream","jacks","burst"].iter().enumerate() {
+            let constant = 12.0 + i as f64;
+            let baseline = constant * 0.90;
             for j in 0..3 {
+                let control = format!("control-{i}-{j}");
+                samples.push(Sample { constant, song_id:control.clone(),song_name:control,difficulty:"IN".into(),rks:baseline });
                 let id=format!("s{i}-{j}");
-                samples.push(Sample { constant: 18.0, song_id:id.clone(),song_name:id.clone(),difficulty:"IN".into(),rks:16.8-i as f64*0.2-j as f64*0.01});
+                samples.push(Sample { constant, song_id:id.clone(),song_name:id.clone(),difficulty:"IN".into(),rks:baseline+[0.6,0.4,0.2,-0.2,-0.4,-0.6][i]});
                 votes.push(Tally{song_id:id.clone(),difficulty:"IN".into(),tag_id:(*tag).into(),agree:3,disagree:0,mine:0});
                 for u in ["u1","u2","u3"] {users.push((id.clone(),"IN".into(),(*tag).into(),u.into()));}
             }
@@ -1835,18 +1903,27 @@ mod tests {
         assert!(result.strongest_tags.iter().all(|id|!result.weakest_tags.contains(id)));
         assert_eq!(result.tag_stats.iter().find(|t|t.id=="speed").unwrap().name,"变速");
         let sparse=compute(&c,&votes,&samples,&[],19.0);
-        assert_eq!(sparse.strongest_tags,result.strongest_tags);
+        assert!(sparse.strongest_tags.is_empty() && sparse.weakest_tags.is_empty());
+        assert_eq!(sparse.tag_status, "insufficient_evidence");
         assert!(sparse.tag_stats.iter().all(|t|t.preliminary));
-        samples.iter_mut().for_each(|s|s.rks=16.0);
-        let tied=compute(&c,&votes,&samples,&users,19.0);
-        assert!(tied.strongest_tags.is_empty()&&tied.weakest_tags.is_empty());
+
+        for (delta, expected) in [(0.2, (3, 0)), (-0.2, (0, 3)), (0.001, (0, 0))] {
+            for sample in &mut samples {
+                if !sample.song_id.starts_with("control-") { sample.rks = sample.constant * 0.90 + delta; }
+            }
+            let same_direction = compute(&c,&votes,&samples,&users,19.0);
+            assert_eq!((same_direction.strongest_tags.len(), same_direction.weakest_tags.len()), expected);
+            assert_eq!(same_direction.tag_status, if expected == (0, 0) { "close" } else { "ready" });
+        }
     }
     #[test]
-    fn comprehensive_includes_all_weighted_contributors_without_changing_representatives() {
+    fn comprehensive_preserves_all_contributors_and_selects_three_qualified_representatives() {
         let c=defaults();
         let samples: Vec<_>=(0..7).map(|i|Sample { constant: 18.0, song_id:format!("s{i}"),song_name:format!("Song {i}"),difficulty:"IN".into(),rks:16.0-i as f64*0.2}).collect();
         let votes: Vec<_>=samples.iter().map(|s|Tally{song_id:s.song_id.clone(),difficulty:"IN".into(),tag_id:"speed".into(),agree:3,disagree:1,mine:0}).collect();
-        let result=compute(&c,&votes,&samples,&[],19.0);
+        let supporters: Vec<_> = votes.iter().flat_map(|vote| ["a","b","c"].map(|uid|
+            (vote.song_id.clone(), vote.difficulty.clone(), vote.tag_id.clone(), uid.into()))).collect();
+        let result=compute(&c,&votes,&samples,&supporters,19.0);
         let axis=&result.axes[0];
         assert_eq!(axis.sample_count,7);
         assert_eq!(axis.contributors.len(),7);
@@ -1867,8 +1944,8 @@ mod tests {
         let r=compute_with_pool(&c,&votes,&[],&pool,&users,19.0);
         assert_eq!(r.covered_count,0);
         assert_eq!(r.tag_stats.len(),2);
-        assert_eq!(r.strongest_tags,vec!["speed"]);
-        assert_eq!(r.weakest_tags,vec!["stream"]);
+        assert!(r.strongest_tags.is_empty() && r.weakest_tags.is_empty());
+        assert_eq!(r.tag_status, "insufficient_evidence");
         assert_eq!(r.tag_sample_count,10);
         for tag in &r.tag_stats {assert_eq!(tag.sample_count,5);assert_eq!(tag.supporter_count,1);assert!(tag.preliminary);}
         assert!((r.tag_stats[0].score.unwrap()-16.8).abs()<1e-10);
@@ -1878,7 +1955,7 @@ mod tests {
         assert_eq!(r2.tag_stats[0].sample_count,5);
     }
     #[test]
-    fn tag_states_explain_zero_one_ties_and_small_differences() {
+    fn tag_states_explain_missing_scores_labels_and_difficulty_controls() {
         let c=defaults();
         let mut pool=vec![Sample{song_id:"a".into(),song_name:"A".into(),difficulty:"IN".into(),constant:18.0,rks:16.0},Sample{song_id:"b".into(),song_name:"B".into(),difficulty:"IN".into(),constant:18.0,rks:16.0}];
         let vote=|id:&str,tag:&str|Tally{song_id:id.into(),difficulty:"IN".into(),tag_id:tag.into(),agree:1,disagree:0,mine:0};
@@ -1886,12 +1963,15 @@ mod tests {
         assert_eq!(compute(&c,&[],&pool,&[],19.0).tag_status,"no_tags");
         let a=vote("a","speed");let b=vote("b","stream");
         let one=compute(&c,&[a.clone()],&pool,&[],19.0);
-        assert_eq!(one.tag_status,"single");assert_eq!(one.tag_stats.len(),1);
-        let tied=compute(&c,&[a.clone(),b.clone()],&pool,&[],19.0);
-        assert_eq!(tied.tag_status,"tied");assert!(tied.weakest_tags.is_empty());
+        assert_eq!(one.tag_status,"insufficient_evidence");
+        assert_eq!(one.tag_stats[0].score,Some(16.0));
+        assert!(!one.tag_stats[0].difficulty_matched);
+        assert_eq!(one.tag_stats[0].ranking_score,0.0);
         pool[0].rks+=0.001;
-        let close=compute(&c,&[a,b],&pool,&[],19.0);
-        assert_eq!(close.tag_status,"close");assert_eq!(close.strongest_tags.len(),1);assert_eq!(close.weakest_tags.len(),1);
+        let unmatched=compute(&c,&[a,b],&pool,&[],19.0);
+        assert_eq!(unmatched.tag_status,"insufficient_evidence");
+        assert!(unmatched.strongest_tags.is_empty() && unmatched.weakest_tags.is_empty());
+        assert!(unmatched.tag_stats.iter().all(|tag| !tag.difficulty_matched));
     }
     #[test]
     fn difficulty_adjustment_does_not_penalize_easy_perfect_charts() {

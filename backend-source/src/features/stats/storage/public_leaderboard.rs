@@ -13,7 +13,7 @@ const COUNT_PUBLIC_LEADERBOARD_TOTAL_SQL: &str = "SELECT COUNT(1) AS c
                  WHERE blocked.user_hash=lr.user_hash)";
 
 const QUERY_LEADERBOARD_TOP_SEEK_SQL: &str =
-    "SELECT lr.user_hash, lr.total_rks, lr.updated_at, up.alias, up.nickname, up.avatar, up.challenge_mode_rank, COALESCE(up.show_best_top3,0) AS sbt, COALESCE(up.show_ap_top3,0) AS sat
+    "SELECT lr.user_hash, lr.total_rks, lr.updated_at, up.alias, up.nickname, up.avatar, up.challenge_mode_rank, up.is_sponsor=1 AND up.show_gold_nickname=1 AS sponsor_highlight, COALESCE(up.show_best_top3,0) AS sbt, COALESCE(up.show_ap_top3,0) AS sat
              FROM leaderboard_rks lr JOIN user_profile up ON up.user_hash=lr.user_hash AND up.is_public=1
              WHERE lr.is_hidden=0
                AND NOT EXISTS (SELECT 1 FROM publicly_restricted_users blocked
@@ -25,7 +25,7 @@ const QUERY_LEADERBOARD_TOP_SEEK_SQL: &str =
              LIMIT ?";
 
 const QUERY_LEADERBOARD_TOP_OFFSET_SQL: &str =
-    "SELECT lr.user_hash, lr.total_rks, lr.updated_at, up.alias, up.nickname, up.avatar, up.challenge_mode_rank, COALESCE(up.show_best_top3,0) AS sbt, COALESCE(up.show_ap_top3,0) AS sat
+    "SELECT lr.user_hash, lr.total_rks, lr.updated_at, up.alias, up.nickname, up.avatar, up.challenge_mode_rank, up.is_sponsor=1 AND up.show_gold_nickname=1 AS sponsor_highlight, COALESCE(up.show_best_top3,0) AS sbt, COALESCE(up.show_ap_top3,0) AS sat
              FROM leaderboard_rks lr JOIN user_profile up ON up.user_hash=lr.user_hash AND up.is_public=1
              WHERE lr.is_hidden=0
                AND NOT EXISTS (SELECT 1 FROM publicly_restricted_users blocked

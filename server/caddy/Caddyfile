@@ -178,6 +178,17 @@ api.plc-liangpi-cup.xyz {
 		}
 	}
 
+	@sponsorAdminApi path /api/v2/admin/sponsors
+	handle @sponsorAdminApi {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy 127.0.0.1:3939 {
+			header_up -X-Exchange-Secret
+			header_up -X-OpenApi-Token
+		}
+	}
+
 	@adminConsoleApi path /api/v2/admin/dashboard /api/v2/admin/announcement /api/v2/admin/announcements /api/v2/admin/announcements/* /api/v2/admin/feedback /api/v2/admin/feedback/*
 	handle @adminConsoleApi {
 		request_body {
@@ -191,6 +202,8 @@ api.plc-liangpi-cup.xyz {
 
 	@allowed path \
  /health \
+ /api/v2/app/sponsors \
+ /api/v2/app/sponsors/me \
  /api/v2/auth/qrcode \
  /api/v2/auth/qrcode/*/status \
  /api/v2/auth/session/logout \

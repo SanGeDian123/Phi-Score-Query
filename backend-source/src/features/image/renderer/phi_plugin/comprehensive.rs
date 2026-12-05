@@ -17,19 +17,12 @@ pub(crate) fn generate_comprehensive_svg(
         55.0 + ROW_HEIGHT
     }).sum();
     let height = (RADAR_BOTTOM + content_height + 75.0).ceil() as u32;
-    let background = select_random_background(&Theme::Black, false, None, WIDTH, height, "#fff".into());
-    // Long exports use the same preblur path as BP30, avoiding a full-height SVG blur buffer.
-    let prepared = if height > 2048 {
-        background.source_path.as_deref().and_then(|path| {
-            super::super::resource_scaled::get_blurred_background_data_uri(path, 1440,
-                (f64::from(height) * 1.2).round() as u32, 20.0)
-        })
-    } else { None };
+    let (background, already_blurred) = phi_background(false, None, WIDTH, height, true);
     let mut svg = String::with_capacity(180_000);
     writeln!(svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="{height}" viewBox="0 0 1200 {height}" role="img"><title>Phigros 综合实力分析</title>"##).map_err(svg_fmt_error)?;
     write_defs(&mut svg)?;
     writeln!(svg, r##"<defs><linearGradient id="analysis-panel"><stop stop-color="#07101b" stop-opacity=".82"/><stop offset="1" stop-color="#07101b" stop-opacity=".48"/></linearGradient><linearGradient id="radar-area" x2="1" y2="1"><stop stop-color="#b8ebff" stop-opacity=".25"/><stop offset="1" stop-color="#00b7f0" stop-opacity=".32"/></linearGradient><filter id="radar-glow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#a5e7ff" flood-opacity=".48"/></filter></defs>"##).map_err(svg_fmt_error)?;
-    write_background(&mut svg, prepared.as_deref().or(background.image_href.as_deref()), height, prepared.is_some())?;
+    write_background(&mut svg, background.as_deref(), height, already_blurred)?;
     writeln!(svg, r##"<path d="M76 38 H1160 L1135 122 H51 Z" fill="#050708" fill-opacity=".72"/><path d="M70 38 L45 122 H51 L76 38 Z" fill="#fff"/><text x="93" y="94" font-size="40" font-weight="600">Phigros 综合实力分析</text><g id="bp30-player-header" transform="translate(0 130)">"##).map_err(svg_fmt_error)?;
     write_header(&mut svg, stats, rank_palette(stats.challenge_rank.as_ref().map(|(c, _)| c.as_str())))?;
     writeln!(svg, "</g>").map_err(svg_fmt_error)?;
@@ -37,11 +30,10 @@ pub(crate) fn generate_comprehensive_svg(
     let mut y = RADAR_BOTTOM;
     for (index, axis) in analysis.axes.iter().enumerate() {
         write_axis_header(&mut svg, axis, y)?;
-        if axis.contributors.is_empty() {
-            writeln!(svg, r##"<text x="65" y="{}" font-size="21" fill-opacity=".65">暂无有效谱面标签</text>"##, y + 100.0).map_err(svg_fmt_error)?;
+        if axis.representatives.is_empty() {
+            writeln!(svg, r##"<text x="65" y="{}" font-size="21" fill-opacity=".65">暂无代表谱面</text>"##, y + 100.0).map_err(svg_fmt_error)?;
         }
-        for (i, contribution) in axis.contributors.iter().take(3).enumerate() {
-            let chart = &contribution.chart;
+        for (i, chart) in axis.representatives.iter().enumerate() {
             let record = records.get(&(chart.song_id.clone(), chart.difficulty.clone()))
                 .ok_or_else(|| AppError::Internal("贡献谱面与存档不一致".into()))?;
             write_contribution_card(&mut svg, record, index, i,
@@ -126,29 +118,37 @@ fn write_radar(svg: &mut String, analysis: &Analysis) -> Result<(), AppError> {
 
 fn write_tag_panel(svg: &mut String, analysis: &Analysis, strong: bool, x: f64, y: f64) -> Result<(), AppError> {
     let ids = if strong { &analysis.strongest_tags } else { &analysis.weakest_tags };
-    let identified = strong && matches!(analysis.tag_status.as_str(), "single" | "tied");
-    let title = if identified { "已识别词条" } else if strong { "擅长词条" } else { "薄弱词条" };
+    let ranked = !analysis.strongest_tags.is_empty() || !analysis.weakest_tags.is_empty();
+    let samples = !ranked && !analysis.tag_stats.is_empty();
+    let title = if samples {
+        if strong { "样本词条" } else { "词条评估" }
+    } else if strong { "擅长词条" } else { "薄弱词条" };
     let color = if strong { "#b7eaff" } else { "#d9dce9" };
     let edge = if strong { x } else { x + 202.0 };
     let label = if strong { x + 28.0 } else { x + 174.0 };
     let anchor = if strong { "start" } else { "end" };
     writeln!(svg, r##"<g class="analysis-tag-panel"><text x="{edge}" y="{y}" text-anchor="{anchor}" font-size="21" fill="{color}">{title}</text><path d="M{x} {} h202" stroke="#fff" stroke-opacity=".3"/>"##,y+15.0).map_err(svg_fmt_error)?;
-    let tags: Vec<_> = if identified { analysis.tag_stats.iter().filter(|t| t.score.is_some()).take(3).collect() }
-        else { ids.iter().take(3).filter_map(|id| analysis.tag_stats.iter().find(|t| &t.id == id && t.score.is_some())).collect() };
+    let tags: Vec<_> = if samples && strong {
+        analysis.tag_stats.iter().filter(|t| t.score.is_some()).take(3).collect()
+    } else {
+        ids.iter().take(3).filter_map(|id| analysis.tag_stats.iter().find(|t| &t.id == id && t.score.is_some())).collect()
+    };
     if tags.is_empty() {
         let message = match analysis.tag_status.as_str() {
             "single" => "暂无其他词条可比较", "tied" | "close" => "表现接近",
-            "no_scores" => "暂无可分析的成绩", "no_tags" => "相关谱面尚无标签", _ => "暂无可比较的词条",
+            "no_scores" => "暂无可分析的成绩", "no_tags" => "相关谱面尚无标签",
+            "insufficient_evidence" => "证据不足", _ => "暂无符合条件的词条",
         };
         writeln!(svg,r##"<text x="{edge}" y="{}" text-anchor="{anchor}" font-size="16" fill-opacity=".7">{message}</text>"##,y+65.0).map_err(svg_fmt_error)?;
     }
     for (i,tag) in tags.iter().enumerate() {
         let baseline=y+64.0+i as f64*75.0;
-        writeln!(svg,r##"<g><title>{}</title><text x="{edge}" y="{baseline}" text-anchor="{anchor}" font-size="13" fill-opacity=".7">0{}</text><text x="{label}" y="{baseline}" text-anchor="{anchor}" font-size="20">{}</text><text x="{label}" y="{}" text-anchor="{anchor}" font-size="18" fill="{color}">{:.2}</text></g>"##,
-            escape_xml(&tag.name),i+1,escape_xml(&truncate_with_ellipsis(&tag.name,8)),baseline+25.0,tag.score.unwrap()).map_err(svg_fmt_error)?;
-        if tag.preliminary { writeln!(svg,r##"<text x="{label}" y="{}" text-anchor="{anchor}" font-size="12" fill-opacity=".7">{}</text>"##,baseline+44.0,if strong {"初步"} else {"待验证"}).map_err(svg_fmt_error)?; }
+        let value = if ranked { format!("{:+.2} RKS", tag.ranking_score) }
+            else { format!("{:.2} RKS", tag.score.unwrap()) };
+        writeln!(svg,r##"<g><title>{}</title><text x="{edge}" y="{baseline}" text-anchor="{anchor}" font-size="13" fill-opacity=".7">0{}</text><text x="{label}" y="{baseline}" text-anchor="{anchor}" font-size="20">{}</text><text x="{label}" y="{}" text-anchor="{anchor}" font-size="18" fill="{color}">{value}</text></g>"##,
+            escape_xml(&tag.name),i+1,escape_xml(&truncate_with_ellipsis(&tag.name,8)),baseline+25.0).map_err(svg_fmt_error)?;
+        if tag.preliminary { writeln!(svg,r##"<text x="{label}" y="{}" text-anchor="{anchor}" font-size="12" fill-opacity=".7">证据不足</text>"##,baseline+44.0).map_err(svg_fmt_error)?; }
     }
-    if analysis.tag_status == "close" { writeln!(svg,r##"<text x="{edge}" y="{}" text-anchor="{anchor}" font-size="14" fill-opacity=".7">表现接近</text>"##,y+302.0).map_err(svg_fmt_error)?; }
     writeln!(svg,"</g>").map_err(svg_fmt_error)
 }
 
@@ -223,12 +223,14 @@ mod tests {
     fn comprehensive_missing_axes_have_no_fill_and_all_contributions_remain() {
         let (mut analysis,stats,records) = fixture(8,7);
         analysis.axes[2].score = None;
+        analysis.axes[2].representatives.clear();
         analysis.axes[2].contributors.clear();
+        analysis.axes[3].representatives.clear();
         analysis.axes[2].sample_count=0;
         let svg = generate_comprehensive_svg(&analysis,&stats,&records).unwrap();
         assert!(!svg.contains("class=\"radar-fill\""));
-        assert!(svg.contains("暂无有效谱面标签"));
-        assert_eq!(svg.matches("class=\"analysis-contribution\"").count(),21);
+        assert!(svg.contains("暂无代表谱面"));
+        assert_eq!(svg.matches("class=\"analysis-contribution\"").count(),18);
         assert!(svg.contains("长名称能力维度测试"));
         assert!(!svg.contains("±0.50"));
         assert!(!svg.contains("0–19"));

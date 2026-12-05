@@ -11,6 +11,8 @@ use crate::features::image::Theme;
 pub struct ImageQueryOpts {
     #[serde(default)]
     pub(super) time_rewind: bool,
+    #[serde(default)]
+    pub(super) time_rewind_revision: Option<String>,
     /// 输出格式：png、jpeg、webp 或 svg（默认 png）
     #[serde(default)]
     pub(super) format: Option<String>,

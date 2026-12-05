@@ -2,6 +2,8 @@ const id = '[A-Za-z0-9_-]{1,160}';
 const routes = [
   ['POST', /^games\/music$/], ['GET', /^games\/music\/leaderboard$/], ['POST', /^games\/music\/join\/[0-9]{6}$/],
   ['GET', new RegExp('^games/music/' + id + '(?:/artwork)?$')], ['POST', new RegExp('^games/music/' + id + '/action$')],
+  ['GET', /^app\/sponsors$/],
+  ['GET PUT', /^app\/sponsors\/me$/],
   ['POST', /^save$/],
   ['POST', /^rks\/history$/],
   ['GET', /^chart-tags\/(?:catalog|summary|chart)$/],

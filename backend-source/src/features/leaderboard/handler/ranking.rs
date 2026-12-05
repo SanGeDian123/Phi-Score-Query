@@ -156,6 +156,7 @@ async fn build_leaderboard_items(
             rank: rank_base + usize_to_i64_saturating(idx),
             alias,
             nickname,
+            sponsor_highlight: r.try_get("sponsor_highlight").unwrap_or(false),
             avatar,
             challenge_mode_rank,
             user: mask_user_prefix(&user_hash),
@@ -450,6 +451,7 @@ pub async fn post_me(
             score: my_score,
             total,
             percentile: 0.0,
+            sponsor_highlight: false,
         }));
     }
 
@@ -458,11 +460,13 @@ pub async fn post_me(
         .await?;
     let rank = higher + 1;
     let percentile = 100.0 * (1.0 - (i64_to_f64_lossy(rank - 1) / i64_to_f64_lossy(total)));
+    let badges = crate::features::app_sponsors::public_sponsor_highlights(&storage.pool, [user_hash.as_str()]).await?;
     Ok(Json(MeResponse {
         rank,
         score: my_score,
         total,
         percentile,
+        sponsor_highlight: badges.contains(&user_hash),
     }))
 }
 

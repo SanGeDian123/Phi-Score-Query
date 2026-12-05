@@ -18,22 +18,36 @@ import kotlinx.serialization.Serializable
 }
 @Serializable data class AbilityTagStat(val id: String, val name: String, val score: Double? = null, val sampleCount: Int = 0, val supporterCount: Int = 0, val preliminary: Boolean = true, val rankingScore: Double = 0.0, val difficultyMatched: Boolean = false, val representatives: List<AbilityRepresentative> = emptyList())
 @Serializable data class ComprehensiveAnalysis(val algorithmVersion: String, val version: Long, val dataVersion: Long, val saveUpdatedAt: String? = null, val sampleCount: Int, val coveredCount: Int, val axisMax: Double, val axes: List<AbilityAxis>, val strengths: List<String> = emptyList(), val weaknesses: List<String> = emptyList(), val tagStats: List<AbilityTagStat> = emptyList(), val strongestTags: List<String> = emptyList(), val weakestTags: List<String> = emptyList(), val tagStatus: String = "unsupported", val tagSampleCount: Int = 0, val tagSuggestions: List<AbilityRepresentative> = emptyList()) {
-    fun rankedTags(strong: Boolean): List<AbilityTagStat> = (if (strong) strongestTags else weakestTags).distinct().filter { strong || it !in strongestTags }.mapNotNull { id -> tagStats.find { it.id == id && it.score?.isFinite() == true } }.take(3)
+    fun rankedTags(strong: Boolean): List<AbilityTagStat> {
+        val ids = if (strong) strongestTags else weakestTags
+        val tagsById = identifiedTags.associateBy { it.id }
+        return ids.distinct().mapNotNull(tagsById::get).filter { tag ->
+            !tag.preliminary && tag.difficultyMatched && tag.rankingScore.isFinite() &&
+                (if (strong) tag.rankingScore >= 0.05 else tag.rankingScore <= -0.05)
+        }.take(3)
+    }
     val identifiedTags: List<AbilityTagStat> get() = tagStats.filter { it.score?.isFinite() == true }.distinctBy { it.id }
-    fun tagPanelTitle(strong: Boolean): String = if (strong && tagStatus in listOf("single", "tied")) "已识别词条" else if (strong) "擅长词条" else "薄弱词条"
-    fun imageTags(strong: Boolean): List<AbilityTagStat> = if (strong && tagStatus in listOf("single", "tied")) identifiedTags.take(3) else rankedTags(strong)
+    val hasTagRankings: Boolean get() = rankedTags(true).isNotEmpty() || rankedTags(false).isNotEmpty()
+    fun tagPanelTitle(strong: Boolean): String = when {
+        !hasTagRankings && identifiedTags.isNotEmpty() -> if (strong) "样本词条" else "词条评估"
+        strong -> "擅长词条"
+        else -> "薄弱词条"
+    }
+    fun imageTags(strong: Boolean): List<AbilityTagStat> =
+        if (hasTagRankings) rankedTags(strong) else if (strong) identifiedTags.take(3) else emptyList()
     fun tagEmptyMessage(): String = when (tagStatus) {
         "no_scores" -> "暂无可分析的成绩"
         "no_tags" -> "相关谱面尚无标签"
         "single" -> "暂无其他词条可比较"
         "tied", "close" -> "表现接近"
+        "insufficient_evidence" -> "证据不足"
         "unsupported" -> "请升级服务器以使用词条分析"
-        else -> "暂无可比较的词条"
+        else -> if (hasTagRankings) "暂无符合条件的词条" else "暂无可比较的词条"
     }
-    val imageCharts: List<AbilityRepresentative> get() = axes.flatMap { it.allCharts.take(3) }
+    val imageCharts: List<AbilityRepresentative> get() = axes.flatMap { it.representatives }
 }
 
-internal fun ComprehensiveAnalysis.imageRevision(): String = listOf("local-hd-v5-full-save-tags-3600", algorithmVersion, version, dataVersion, saveUpdatedAt.orEmpty()).joinToString("|")
+internal fun ComprehensiveAnalysis.imageRevision(): String = listOf("local-hd-v7-tag-rankings-3600", algorithmVersion, version, dataVersion, saveUpdatedAt.orEmpty()).joinToString("|")
 
 internal fun matchesChartTags(songId: String, difficulty: String, selected: List<String>, summary: ChartTagSummary?): Boolean =
     selected.all { id -> summary?.items?.any { it.songId == songId && it.difficulty == difficulty && it.tagId == id && it.agree > it.disagree } == true }

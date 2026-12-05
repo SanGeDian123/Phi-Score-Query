@@ -525,7 +525,17 @@ fn generate_bn_svg_renders_phi_plugin_b30_with_overflow() {
         custom_footer_text: Some("Phi Score Query · Pre-0.9.7.7".to_string()),
         is_user_generated: false,
     };
-    let svg = generate_svg_string::<std::collections::hash_map::RandomState>(
+    let mut badges = vec![None; scores.len()];
+    for (index, acc, stronger_band) in [
+        (0, 99.5, false),
+        (1, 99.875, false),
+        (2, 99.875, true),
+        (3, 99.5, true),
+        (27, 100.0, false),
+    ] {
+        badges[index] = Some(super::AvgAcc { acc, stronger_band });
+    }
+    let svg = super::generate_svg_string_with_avg_acc::<std::collections::hash_map::RandomState>(
         &scores,
         &stats,
         None,
@@ -533,6 +543,9 @@ fn generate_bn_svg_renders_phi_plugin_b30_with_overflow() {
         true,
         None,
         Some("phi-plugin"),
+        &badges,
+        &[],
+        false,
     )
     .unwrap();
 
@@ -552,6 +565,12 @@ fn generate_bn_svg_renders_phi_plugin_b30_with_overflow() {
     assert!(svg.contains("data-slot=\"B27\""));
     assert!(!svg.contains("data-slot=\"B28\""));
     assert!(svg.contains("AVG 15.8960"));
+    assert_eq!(svg.matches("class=\"phi-avg-acc ").count(), 5);
+    for kind in ["higher", "lower", "hyper", "finished"] {
+        assert!(svg.contains(&format!("class=\"phi-avg-acc {kind}\"")));
+    }
+    assert!(svg.contains(">Avg: 99.8750%</text>"));
+    assert!(svg.contains(">Avg: 100.0000%</text>"));
     if let Ok(preview_svg_path) = std::env::var("PHI_PLUGIN_PREVIEW_SVG_PATH") {
         fs::write(preview_svg_path, &svg).unwrap();
     }

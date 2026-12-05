@@ -18,6 +18,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  HeartHandshake,
   Send,
   Server,
   ShieldCheck,
@@ -33,6 +34,7 @@ import { LanAccessButton, LanAccessCard } from '@/components/lan-access';
 import { ChartTagPanel } from '@/components/chart-tag-panel';
 import { SongAliasPanel } from '@/components/song-alias-panel';
 import { TrendDataTable } from '@/components/trend-data-table';
+import { SponsorsPanel } from '@/components/sponsors-panel';
 import { UserManagementPanel } from '@/components/user-management';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -567,6 +569,7 @@ export default function Home() {
               公告管理
             </Button>
             <Button variant="ghost" className="h-11 w-full justify-start gap-3 px-3 text-muted-foreground" onClick={() => document.getElementById('feedback')?.scrollIntoView({ behavior: 'smooth' })}><Send />用户反馈</Button>
+            <Button variant="ghost" className="h-11 w-full justify-start gap-3 px-3 text-muted-foreground" onClick={() => document.getElementById('sponsors')?.scrollIntoView({ behavior: 'smooth' })}><HeartHandshake />赞助者</Button>
             <Button variant="ghost" className="h-11 w-full justify-start gap-3 px-3 text-muted-foreground" onClick={() => document.getElementById('user-management')?.scrollIntoView({ behavior: 'smooth' })}><Users />用户管理</Button>
             <Button
               variant="ghost"
@@ -672,6 +675,7 @@ export default function Home() {
               {[
                 { id: 'dashboard', label: '总览', icon: LayoutDashboard },
                 { id: 'announcement', label: '公告', icon: BellRing },
+                { id: 'sponsors', label: '赞助者', icon: HeartHandshake },
                 { id: 'user-management', label: '用户管理', icon: Users },
                 { id: 'song-aliases', label: '曲目别名', icon: Tags },
                 { id: 'chart-tags', label: '谱面标签', icon: Tags },
@@ -1167,6 +1171,8 @@ export default function Home() {
                 </CardContent>
               </Card>
             </div>
+
+            <SponsorsPanel token={token} connected={connected} />
 
             <UserManagementPanel token={token} connected={connected} />
 

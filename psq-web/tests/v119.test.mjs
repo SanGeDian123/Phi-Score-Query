@@ -11,9 +11,19 @@ for(const name of ['core','analysis-model','timeout']) {
   await writeFile(join(dir,name+'.mjs'),ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText);
 }
 const model=await import(pathToFileURL(join(dir,'analysis-model.mjs'))),core=await import(pathToFileURL(join(dir,'core.mjs'))),{requestTimeout}=await import(pathToFileURL(join(dir,'timeout.mjs')));
-test('fine-tag preliminary results remain ranked and do not overlap',()=>{
-  const data={tagStats:[{id:'a',name:'变速',score:16.5,preliminary:true},{id:'b',name:'纵连',score:16,preliminary:true}],strongestTags:['a','a'],weakestTags:['b','a']};
-  assert.deepEqual(model.rankedTags(data,true).map(t=>t.id),['a']);assert.deepEqual(model.rankedTags(data,false).map(t=>t.id),['b']);
+test('legacy fine-tag rankings cannot promote sparse, unmatched, or same-direction samples',()=>{
+  const data={
+    tagStats:[
+      {id:'a',score:16.5,preliminary:false,difficultyMatched:true,rankingScore:0.05},
+      {id:'b',score:16,preliminary:false,difficultyMatched:true,rankingScore:0.18},
+      {id:'c',score:16.2,preliminary:true,difficultyMatched:true,rankingScore:-0.3},
+      {id:'d',score:16.7,preliminary:false,difficultyMatched:false,rankingScore:-0.2},
+    ],
+    strongestTags:['a','a'],weakestTags:['b','c','d','a'],
+  };
+  assert.deepEqual(model.rankedTags(data,true).map(t=>t.id),['a']);
+  assert.deepEqual(model.rankedTags(data,false),[]);
+  assert.deepEqual(model.identifiedTags(data).map(t=>t.id),['a','b','c','d']);
   assert.equal(model.tagEmptyMessage('single'),'暂无其他词条可比较');assert.equal(model.tagEmptyMessage('tied'),'表现接近');assert.match(model.tagEmptyMessage(),/升级服务器/);
 });
 test('radar exposes small differences without inventing missing values',()=>{

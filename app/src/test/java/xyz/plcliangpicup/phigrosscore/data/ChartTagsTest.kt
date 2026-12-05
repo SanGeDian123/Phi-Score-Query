@@ -34,11 +34,12 @@ class ChartTagsTest {
         val revision=data.imageRevision()
         listOf(data.copy(version=2),data.copy(dataVersion=3),data.copy(saveUpdatedAt="save2"),data.copy(algorithmVersion="v3")).forEach { assertNotEquals(revision,it.imageRevision()) }
     }
-    @Test fun detailRankingsDecodeSeparatelyFromDimensionsAndKeepPreliminaryValues() {
-        val raw="""{"algorithmVersion":"v3","version":1,"dataVersion":2,"sampleCount":24,"coveredCount":18,"axisMax":19,"axes":[],"tagStats":[{"id":"speed","name":"变速","score":16.8,"sampleCount":4,"supporterCount":5,"preliminary":false},{"id":"jacks","name":"纵连","score":16.1,"sampleCount":3,"supporterCount":3,"preliminary":false},{"id":"rare","name":"稀少标签","score":17,"sampleCount":1,"supporterCount":1,"preliminary":true}],"strongestTags":["speed","rare"],"weakestTags":["jacks"]}"""
+    @Test fun detailRankingsFilterOldServerResultsAndKeepPreliminarySamples() {
+        val raw="""{"algorithmVersion":"v3","version":1,"dataVersion":2,"sampleCount":24,"coveredCount":18,"axisMax":19,"axes":[],"tagStats":[{"id":"speed","name":"变速","score":16.8,"sampleCount":4,"supporterCount":5,"preliminary":false,"difficultyMatched":true,"rankingScore":0.12},{"id":"jacks","name":"纵连","score":16.1,"sampleCount":3,"supporterCount":3,"preliminary":false,"difficultyMatched":true,"rankingScore":0.09},{"id":"rare","name":"稀少标签","score":17,"sampleCount":1,"supporterCount":1,"preliminary":true}],"strongestTags":["speed","rare"],"weakestTags":["jacks"]}"""
         val result=Json.decodeFromString<ComprehensiveAnalysis>(raw)
-        assertEquals(listOf("变速","稀少标签"),result.rankedTags(true).map{it.name})
-        assertEquals(listOf("纵连"),result.rankedTags(false).map{it.name})
+        assertEquals(listOf("变速"),result.rankedTags(true).map{it.name})
+        assertTrue(result.rankedTags(false).isEmpty())
+        assertEquals(listOf("变速","纵连","稀少标签"),result.identifiedTags.map{it.name})
         assertTrue(result.strengths.isEmpty())
     }
     @Test fun statusesExplainMissingResultsAndPreserveSingleOrTiedTags() {
@@ -48,14 +49,17 @@ class ChartTagsTest {
         assertEquals("暂无可分析的成绩",base.copy(tagStatus="no_scores").tagEmptyMessage())
         val single=base.copy(tagStatus="single",tagStats=listOf(AbilityTagStat("jacks","纵连",16.0)))
         assertEquals("纵连",single.imageTags(true).single().name)
-        assertEquals("已识别词条",single.tagPanelTitle(true))
+        assertEquals("样本词条",single.tagPanelTitle(true))
         assertEquals("暂无其他词条可比较",single.tagEmptyMessage())
         assertEquals("表现接近",single.copy(tagStatus="tied").tagEmptyMessage())
         assertEquals("表现接近",single.copy(tagStatus="close").tagEmptyMessage())
     }
     @Test fun rankingsRemainDisjointAndUseServerOrderRatherThanAbsoluteRks() {
         val base=ComprehensiveAnalysis("v4",1,1,null,0,0,19.0,emptyList(),tagStatus="ready",
-            tagStats=listOf(AbilityTagStat("a","低定数技巧",15.0),AbilityTagStat("b","高定数技巧",16.0)),
+            tagStats=listOf(
+                AbilityTagStat("a","低定数技巧",15.0,preliminary=false,rankingScore=0.05,difficultyMatched=true),
+                AbilityTagStat("b","高定数技巧",16.0,preliminary=false,rankingScore=-0.05,difficultyMatched=true),
+            ),
             strongestTags=listOf("a","a"),weakestTags=listOf("b","a"))
         assertEquals(listOf("a"),base.rankedTags(true).map{it.id})
         assertEquals(listOf("b"),base.rankedTags(false).map{it.id})

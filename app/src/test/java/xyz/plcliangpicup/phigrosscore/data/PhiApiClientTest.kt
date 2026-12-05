@@ -3,6 +3,10 @@ package xyz.plcliangpicup.phigrosscore.data
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -27,6 +31,25 @@ class PhiApiClientTest {
             val body=kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()).toString()
             assertTrue(body.contains("\"nickname\":\"玩家\""))
         }
+    }
+
+    @Test fun `custom ranking request distinguishes checked unchecked and legacy FC`() = runTest {
+        server.start()
+        server.enqueue(MockResponse().setBody("png"))
+        val scores = listOf(
+            CustomRankingImageScore("checked", "AT", 997738, 99.97, true),
+            CustomRankingImageScore("unchecked", "AT", 997738, 99.97, false),
+            CustomRankingImageScore("old", "AT", 997738, 99.97),
+        )
+        PhiApiClient(server.url("/").toString(), json)
+            .renderCustomRanking("access", 1440, "b30", scores, B30ImageStyle.PHI_PLUGIN, false)
+        val request = server.takeRequest()
+        assertEquals("/api/v2/image/bn/user", request.requestUrl?.encodedPath)
+        val entries = json.parseToJsonElement(request.body.readUtf8()).jsonObject.getValue("scores").jsonArray
+            .map { it.jsonObject }.associateBy { it.getValue("song").jsonPrimitive.content }
+        assertTrue(entries.getValue("checked").getValue("isFullCombo").jsonPrimitive.boolean)
+        assertFalse(entries.getValue("unchecked").getValue("isFullCombo").jsonPrimitive.boolean)
+        assertFalse(entries.getValue("old").containsKey("isFullCombo"))
     }
 
     @After
@@ -86,64 +109,51 @@ class PhiApiClientTest {
     }
 
     @Test
-    fun `player leaderboard combines legacy pages up to rank 3000`() = runTest {
-        enqueueLeaderboardPage(1,1000,3256)
-        enqueueLeaderboardPage(1001,1000,3256)
-        enqueueLeaderboardPage(2001,1000,3256)
-        server.start()
-        val result=PhiApiClient(server.url("/").toString(),json).fetchLeaderboard("access")
-        assertEquals(3256,result.total)
-        assertEquals((1..3000).toList(),result.items.map{it.rank})
-        assertEquals(3,server.requestCount)
-        repeat(3) {index->
-            val request=server.takeRequest()
-            assertEquals("1000",request.requestUrl?.queryParameter("limit"))
-            assertEquals(if(index==0)null else (index*1000).toString(),request.requestUrl?.queryParameter("offset"))
-            assertEquals("/api/v2/leaderboard/rks/top",request.requestUrl?.encodedPath)
-            assertEquals("true",request.requestUrl?.queryParameter("lite"))
-            assertEquals("Bearer access",request.getHeader("Authorization"))
-        }
-    }
-
-    @Test
-    fun `player leaderboard prefers encoded server cursor over offset`() = runTest {
-        val cursor = "next+page/with=chars"
-        enqueueLeaderboardPage(1, 1000, 1500, cursor)
-        enqueueLeaderboardPage(1001, 500, 1500)
+    fun `leaderboard returns one lightweight first page without waiting for continuation`() = runTest {
+        enqueueLeaderboardPage(1, 100, 5256, "next")
         server.start()
 
-        val result = PhiApiClient(server.url("/").toString(), json).fetchLeaderboard("access")
+        val page = PhiApiClient(server.url("/").toString(), json).fetchLeaderboard("access")
 
-        assertEquals((1..1500).toList(), result.items.map { it.rank })
-        server.takeRequest()
-        val second = server.takeRequest()
-        assertEquals(cursor, second.requestUrl?.queryParameter("cursor"))
-        assertEquals(null, second.requestUrl?.queryParameter("offset"))
-        assertEquals(2, server.requestCount)
-    }
-
-    @Test
-    fun `player leaderboard stops when all public players have been read`() = runTest {
-        enqueueLeaderboardPage(1, 8, 8)
-        server.start()
-
-        val result = PhiApiClient(server.url("/").toString(), json).fetchLeaderboard("access")
-
-        assertEquals(8, result.items.size)
-        assertEquals(8, result.total)
+        assertEquals(5256, page.total)
+        assertEquals((1..100).toList(), page.items.map { it.rank })
+        assertEquals("next", page.nextCursor)
         assertEquals(1, server.requestCount)
+        val request = server.takeRequest()
+        assertEquals("100", request.requestUrl?.queryParameter("limit"))
+        assertEquals(null, request.requestUrl?.queryParameter("offset"))
+        assertEquals("/api/v2/leaderboard/rks/top", request.requestUrl?.encodedPath)
+        assertEquals("true", request.requestUrl?.queryParameter("lite"))
+        assertEquals("Bearer access", request.getHeader("Authorization"))
     }
 
     @Test
-    fun `player leaderboard stops on an empty continuation page`() = runTest {
-        enqueueLeaderboardPage(1, 1000, 1756)
-        enqueueLeaderboardPage(1001, 0, 1756)
+    fun `leaderboard continuation prefers encoded cursor over offset`() = runTest {
+        val cursor = "next+page/with=chars"
+        enqueueLeaderboardPage(101, 1000, 1500)
         server.start()
 
-        val result = PhiApiClient(server.url("/").toString(), json).fetchLeaderboard("access")
+        val page = PhiApiClient(server.url("/").toString(), json)
+            .fetchLeaderboard("access", offset = 100, cursor = cursor, pageSize = 1000)
 
-        assertEquals(1000, result.items.size)
-        assertEquals(2, server.requestCount)
+        assertEquals((101..1100).toList(), page.items.map { it.rank })
+        val request = server.takeRequest()
+        assertEquals(cursor, request.requestUrl?.queryParameter("cursor"))
+        assertEquals(null, request.requestUrl?.queryParameter("offset"))
+    }
+
+    @Test
+    fun `legacy continuation uses offset and never requests beyond rank 5000`() = runTest {
+        enqueueLeaderboardPage(4901, 100, 5256)
+        server.start()
+
+        val window = PhiApiClient(server.url("/").toString(), json)
+            .fetchLeaderboard("access", offset = 4900, pageSize = 1000)
+
+        assertEquals((4901..5000).toList(), window.items.map { it.rank })
+        val request = server.takeRequest()
+        assertEquals("4900", request.requestUrl?.queryParameter("offset"))
+        assertEquals("100", request.requestUrl?.queryParameter("limit"))
     }
 
     private fun enqueueLeaderboardPage(firstRank: Int, count: Int, total: Int, cursor: String? = null) {

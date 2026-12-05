@@ -100,14 +100,46 @@ export function AbilityRadar({ axes, max }: { axes: AnalysisAxis[]; max: number 
   </svg></>;
 }
 function AnalysisTerms({ data, open }: { data: Analysis; open: (chart: AnalysisChart) => void }) {
-  const tags = identifiedTags(data), neutral = data.tagStatus === 'single' || data.tagStatus === 'tied';
-  if (!tags.length) return <section className="card"><p>{tagEmptyMessage(data.tagStatus)}</p>{data.tagStatus === 'no_tags' && data.tagSuggestions?.[0] && <button className="text-button" onClick={() => open(data.tagSuggestions![0])}>添加谱面标签</button>}</section>;
-  if (neutral) return <section className="card"><h2>{data.tagStatus === 'tied' ? '表现接近' : '已识别词条'}</h2><div className="chart-tag-chips">{tags.map(tag => <button key={tag.id} className="chip" onClick={() => tag.representatives?.[0] && open(tag.representatives[0])}>{tag.name} · {fmt(tag.score, 2)}{tag.preliminary ? ' · 初步' : ''}</button>)}</div>{data.tagStatus === 'single' && <p className="muted small">{tagEmptyMessage(data.tagStatus)}</p>}</section>;
-  return <section className="card"><div className="analysis-terms">{[true, false].map(strong => <div key={String(strong)}><h2>{strong ? '擅长词条' : '薄弱词条'}</h2>{rankedTags(data, strong).map(tag => <div className="analysis-term" key={tag.id}><span><strong>{tag.name}</strong>{tag.preliminary && <small className="muted">{strong ? '初步' : '待验证'}</small>}</span><strong className="accent">{fmt(tag.score, 2)}</strong></div>)}</div>)}</div>{data.tagStatus === 'close' && <p className="muted small">表现接近</p>}</section>;
+  const samples = identifiedTags(data), strong = rankedTags(data, true), weak = rankedTags(data, false);
+  const hasRankings = strong.length > 0 || weak.length > 0;
+  const [showSamples, setShowSamples] = useState(false), [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = samples.find(tag => tag.id === selectedId);
+
+  return <section className="card">
+    {hasRankings ? <div className="analysis-terms">
+      {([{ title: '擅长词条', tags: strong }, { title: '薄弱词条', tags: weak }]).map(({ title, tags }) =>
+        <div key={title}><h2>{title}</h2>
+          {tags.map(tag => <button className="analysis-chart analysis-term" key={tag.id} onClick={() => setSelectedId(tag.id)}>
+            <span><strong>{tag.name}</strong></span>
+            <strong className="accent">{tag.rankingScore > 0 ? '+' : ''}{fmt(tag.rankingScore, 2)} RKS</strong>
+          </button>)}
+          {!tags.length && <p className="muted small">暂无符合条件的词条</p>}
+        </div>)}
+    </div> : <p>{data.tagStatus ? tagEmptyMessage(data.tagStatus) : samples.length ? '暂无可比较的词条' : tagEmptyMessage()}</p>}
+    {data.tagStatus === 'no_tags' && data.tagSuggestions?.[0] &&
+      <button className="text-button" onClick={() => open(data.tagSuggestions![0])}>添加谱面标签</button>}
+    {hasRankings && <button className="text-button" aria-expanded={showSamples} onClick={() => setShowSamples(value => !value)}>
+      {showSamples ? '收起样本词条' : '查看样本词条'}
+    </button>}
+    {samples.length > 0 && (!hasRankings || showSamples) &&
+      <div className="chart-tag-chips">{samples.map(tag =>
+        <button className="chip" key={tag.id} onClick={() => setSelectedId(tag.id)}>{tag.name}</button>)}</div>}
+    {selected && <Modal title={selected.name} onClose={() => setSelectedId(null)}>
+      <p>等效 RKS · {fmt(selected.score, 2)}</p>
+      {selected.preliminary && <p className="muted small">证据不足</p>}
+      {selected.representatives?.map(chart => <button className="analysis-chart" key={chart.songId + chart.difficulty}
+        onClick={() => { setSelectedId(null); open(chart); }}>
+        <span>{chart.songName}<b className={'difficulty-text ' + chart.difficulty}>{chart.difficulty}</b></span>
+        <strong>{fmt(chart.rks, 2)} RKS</strong>
+      </button>)}
+    </Modal>}
+  </section>;
 }
 function AxisCard({ axis, open }: { axis: AnalysisAxis; open: (chart: AnalysisChart) => void }) {
   const [expanded, setExpanded] = useState(false), charts = axisCharts(axis);
-  return <section className="card"><div className="section-heading"><h3>{axis.name}</h3><strong className="accent">{fmt(axis.score)}</strong></div><p className="muted small">{axis.sampleCount} 张谱面{axis.preliminary && axis.score != null ? ' · 初步结果' : ''}</p>{charts.slice(0, expanded ? charts.length : 3).map(r => <button className="analysis-chart" key={r.songId + r.difficulty} onClick={() => open(r)}><span>{r.songName}<b className={'difficulty-text ' + r.difficulty}>{r.difficulty}</b></span><strong>{fmt(r.rks)}</strong></button>)}{charts.length > 3 && <button className="text-button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开全部（' + charts.length + '）'}</button>}</section>;
+  const extra = charts.filter(chart => !axis.representatives.some(r => r.songId === chart.songId && r.difficulty === chart.difficulty));
+  const visible = expanded ? [...axis.representatives, ...extra] : axis.representatives;
+  return <section className="card"><div className="section-heading"><h3>{axis.name}</h3><strong className="accent">{fmt(axis.score)}</strong></div><p className="muted small">{axis.sampleCount} 张谱面{axis.preliminary && axis.score != null ? ' · 初步结果' : ''}</p>{!visible.length && <p className="muted small">暂无代表谱面</p>}{visible.map(r => <button className="analysis-chart" key={r.songId + r.difficulty} onClick={() => open(r)}><span>{r.songName}<b className={'difficulty-text ' + r.difficulty}>{r.difficulty}</b></span><strong>{fmt(r.rks)}</strong></button>)}{extra.length > 0 && <button className="text-button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开全部（' + charts.length + '）'}</button>}</section>;
 }
 export function ComprehensiveAnalysis({ go }: { go: (route: string) => void }) {
   const { account, snapshot, offline } = usePSQ(), { catalog, summary, available } = useTags();
@@ -146,6 +178,6 @@ export function ComprehensiveAnalysis({ go }: { go: (route: string) => void }) {
     {loading && !data && <Loading />}{error && <p role="alert">{error}</p>}{!available && !data && !loading && <Empty title="综合分析尚未启用" />}
     {data && <><button className="button outline" onClick={generate} disabled={imageBusy}><ImageIcon size={18} />{imageBusy ? '正在生成…' : pictureBlob ? '查看图片' : '生成图片'}</button><div className="analysis-section card"><AbilityRadar axes={data.axes} max={data.axisMax} /></div><div className="analysis-section"><AnalysisTerms data={data} open={open} /></div>{!!data.strengths?.length && <p>相对优势 · {label(data.strengths)}</p>}{!!data.weaknesses?.length && <p>相对短板 · {label(data.weaknesses)}</p>}<div className="analysis-section analysis-axes">{data.axes.map(axis => <AxisCard key={axis.id} axis={axis} open={open} />)}</div></>}
     {viewer && pictureBlob && <ImageViewer blob={pictureBlob} title="Phigros 综合实力分析" onClose={() => setViewer(false)} />}
-    {info && <Modal title="分析方法" onClose={() => setInfo(false)}><p>五维图使用当前存档最佳成绩中的不同谱面，按有效细分标签的可信度及维度映射累加贡献，再按该谱面的映射总量归一化。各维度仍为加权平均 RKS。可信度为（赞成－反对）÷（赞成＋反对＋2）。</p><p>细分词条从完整存档各取最多 5 张最佳成绩，展示等效 RKS；排序比较本人相近定数谱面的表现，并将少样本向中性收缩。少于 3 张谱面、3 位支持者或缺少同定数对照时仍展示，标记初步或待验证，不直接认定明确短板。只有一个词条或持平时展示已识别词条。</p><p>倾向视图突出相对差异，实力视图从零起算。缺项不填零，不绘制完整填充多边形。结果来自最佳成绩记录。</p></Modal>}
+    {info && <Modal title="分析方法" onClose={() => setInfo(false)}><p>五维图使用当前存档最佳成绩中的不同谱面，按有效细分标签的可信度及维度映射累加贡献，再按该谱面的映射总量归一化。各维度仍为加权平均 RKS。参考谱面要求谱内占比至少 30%、达到主维权重的 60%，且该谱该维至少有两位不同支持者。主维谱优先，同档按单谱 RKS、谱内占比排序。可信度为（赞成－反对）÷（赞成＋反对＋2）。</p><p>细分词条从完整存档各取 RKS 最高的至多 5 张谱面，与本人定数差在 ±0.3 内的其他谱面比较，差值按可信度加权并向零收缩。每个词条至少需要 3 张样本、3 位不同支持者，且每张样本均有至少 3 张同难度对照。相对差值达到 +0.05 RKS 列入擅长，达到 −0.05 RKS 列入薄弱，各最多 3 项。点击词条可查看等效 RKS 和样本谱面。</p><p>倾向视图突出相对差异，实力视图从零起算。缺项不填零，不绘制完整填充多边形。结果来自最佳成绩记录。</p></Modal>}
   </section>;
 }

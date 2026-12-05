@@ -7,12 +7,14 @@ data class MusicGamePlayer(
     val seat: Int = 0, val nickname: String = "", val score: Int = 0,
     val isMe: Boolean = false, val isHost: Boolean = false, val active: Boolean = true,
     val avatar: String? = null,
+    val sponsorHighlight: Boolean = false,
 )
 
 @Serializable
 data class MusicGamePuzzle(
     val slot: Int = 1, val masked: String = "", val solved: Boolean = false,
     val answer: String? = null, val solvedBy: String? = null,
+    val solverSponsorHighlight: Boolean = false,
 )
 
 @Serializable
@@ -30,7 +32,18 @@ data class MusicGameStatus(
     val myRoundReady: Boolean = false, val opponentRoundReady: Boolean = false,
     val artworkReady: Boolean = false,
     val artworkSource: MusicGameArtworkSource? = null,
-)
+    val scopes: List<String> = emptyList(),
+    val rematchEnabled: Boolean = false,
+    val matchNumber: Int = 1,
+) {
+    internal val matchKey: String get() = if (matchNumber == 1) gameId else "$gameId/$matchNumber"
+}
 
-@Serializable data class MusicGameRank(val rank:Int=0,val nickname:String="",val value:Long=0,val isMe:Boolean=false)
+@Serializable
+data class MusicGameScope(val id: String, val isMain: Boolean, val songCount: Int)
+
+@Serializable data class MusicGameRank(
+    val rank: Int = 0, val nickname: String = "", val value: Long = 0, val isMe: Boolean = false,
+    val sponsorHighlight: Boolean = false,
+)
 @Serializable data class MusicGameLeaderboard(val kind:String="letter",val board:String="wins",val songCount:Int=10,val items:List<MusicGameRank> = emptyList(),val myValue:Long?=null)

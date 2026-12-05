@@ -1,15 +1,12 @@
 @file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package xyz.plcliangpicup.phigrosscore.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -183,79 +180,6 @@ internal val LocalChartTags = staticCompositionLocalOf<ChartTagUiStore?> { null 
     definition?.let { tag -> AlertDialog(onDismissRequest = { definition = null }, title = { Text(tag.name) }, text = { Text(tag.description) }, confirmButton = { TextButton(onClick = { definition = null }) { Text("关闭") } }) }
 }
 
-@Composable internal fun UnifiedSongPage(state: AppUiState, onOpenSong: (String) -> SongScoreResult?, onEnsureSongImage: (SongScoreResult) -> Unit, onGenerateSongImage: (SongScoreResult) -> Unit) {
-    val store = LocalChartTags.current
-    var query by rememberSaveable { mutableStateOf("") }
-    var level by rememberSaveable { mutableStateOf<Int?>(null) }
-    var mask by rememberSaveable { mutableIntStateOf(15) }
-    var view by rememberSaveable { mutableStateOf("谱面") }
-    var selectedTags by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
-    var tagPicker by remember { mutableStateOf(false) }
-    var remoteIds by remember { mutableStateOf(emptySet<String>()) }
-    val chartList = rememberLazyListState(); val songList = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val difficulties = listOf("EZ", "HD", "IN", "AT")
-    LaunchedEffect(query) { remoteIds = emptySet(); if (query.isNotBlank()) { delay(350); try { remoteIds = store?.repository?.searchAchievementSongs(query)?.map { it.id }?.toSet().orEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
-    val entries = remember(state.constantTableEntries, query, level, mask, selectedTags, remoteIds, store?.summary, store?.available, state.timeRewindMode) {
-        state.constantTableEntries.filter { entry ->
-            val song = entry.song; val chart = entry.chart
-            (chart.chartConstant?.let { it.isFinite() && it > 0 } == true) &&
-            (query.isBlank() || song.id in remoteIds || listOf(song.id, song.name, song.composer).any { it.contains(query.trim(), true) }) &&
-                (level == null || chart.chartConstant?.toInt() == level) && (mask and (1 shl difficulties.indexOf(chart.difficulty).coerceAtLeast(0)) != 0) &&
-                (state.timeRewindMode || store?.available == false || matchesChartTags(song.id, chart.difficulty, selectedTags, store?.summary))
-        }.sortedWith(compareByDescending<ConstantTableEntry> { it.chart.chartConstant }.thenBy { it.song.name }.thenBy { it.chart.difficulty })
-    }
-    val selected = selectedId?.let { onOpenSong(it) }
-    if (selected != null) {
-        BackHandler { selectedId = null }
-        SongDetailPage(selected, { selectedId = null }, state.songImageFile.takeIf { state.songImageSongId == selected.songId }, state.isGeneratingSongImage && state.songImageSongId == selected.songId, state.songImageGenerationElapsedSeconds, { onEnsureSongImage(selected) }, { onGenerateSongImage(selected) }, backDescription = "返回单曲")
-        return
-    }
-    val groups = entries.groupBy { it.chart.chartConstant }
-    val songIds = entries.map { it.song.id }.distinct()
-    fun resetScroll() { scope.launch { chartList.scrollToItem(0); songList.scrollToItem(0) } }
-    Column(Modifier.fillMaxSize()) {
-        PageHeader("单曲")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("谱面", "曲目").forEach { title -> FilterChip(view == title, { view = title }, label = { Text(title) }, modifier = Modifier.padding(end = 6.dp)) }
-            Spacer(Modifier.weight(1f))
-            if (!state.timeRewindMode && store?.catalog != null && store.available) TextButton(onClick = { tagPicker = true }) { Text("标签" + if (selectedTags.isEmpty()) "" else " · ${selectedTags.size}") }
-        }
-        OutlinedTextField(query, { query = it; resetScroll() }, label = { Text("搜索曲目") }, placeholder = { Text("曲名、别名、曲师或 ID") }, singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item { FilterChip(level == null, { level = null; resetScroll() }, label = { Text("全部") }) }
-            items(state.constantTableEntries.mapNotNull { it.chart.chartConstant?.takeIf { value -> value.isFinite() && value > 0 }?.toInt() }.distinct().sortedDescending()) { v -> FilterChip(level == v, { level = v; resetScroll() }, label = { Text(v.toString()) }) }
-        }
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item { FilterChip(mask == 15, { mask = 15; resetScroll() }, label = { Text("全部") }) }
-            items(difficulties) { d -> val bit = 1 shl difficulties.indexOf(d); FilterChip(mask and bit != 0, { mask = mask xor bit; resetScroll() }, label = { Text(d) }) }
-        }
-        if (selectedTags.isNotEmpty() && !state.timeRewindMode && store?.available == true) FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) { selectedTags.forEach { id -> InputChip(true, { selectedTags = selectedTags - id; resetScroll() }, label = { Text((store?.catalog?.tags?.find { it.id == id }?.name ?: id) + " ×") }) } }
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val columns = if (maxWidth >= 1000.dp) 3 else if (maxWidth >= 600.dp) 2 else 1
-            LazyColumn(state = if (view == "谱面") chartList else songList, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entries.isEmpty()) item { Text("没有匹配的谱面", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                if (view == "谱面") groups.forEach { (constant, charts) ->
-                    item(key = "constant-$constant") { Text("%.1f".format(constant), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 6.dp)) }
-                    items(charts.chunked(columns), key = { row -> row.joinToString { it.song.id + it.chart.difficulty } }) { row -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { row.forEach { entry -> Box(Modifier.weight(1f)) { ConstantChartCard(entry) { selectedId = entry.song.id } } }; if (row.size < columns) Spacer(Modifier.weight(1f)) } }
-                } else items(songIds.chunked(columns), key = { it.joinToString() }) { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEach { id -> Box(Modifier.weight(1f)) { onOpenSong(id)?.let { song -> SongScoreCard(song) { selectedId = id } } } }
-                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                }
-            }
-        }
-    }
-    if (tagPicker && store?.catalog != null) AlertDialog(onDismissRequest = { tagPicker = false }, title = { Text("谱面标签") }, text = {
-        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { store.catalog!!.dimensions.forEach { d ->
-            Text(d.name, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { store.catalog!!.tags.filter { it.active && it.weights.containsKey(d.id) }.forEach { tag -> FilterChip(tag.id in selectedTags, { selectedTags = if (tag.id in selectedTags) selectedTags - tag.id else selectedTags + tag.id; resetScroll() }, label = { Text(tag.name) }) } }
-        } }
-    }, confirmButton = { TextButton(onClick = { tagPicker = false }) { Text("完成") } }, dismissButton = { TextButton(onClick = { selectedTags = emptyList(); resetScroll() }) { Text("清除") } })
-}
-
 @Composable internal fun ComprehensiveAnalysisScreen(state: AppUiState) {
     val store = LocalChartTags.current ?: return
     var info by remember { mutableStateOf(false) }
@@ -279,13 +203,16 @@ internal val LocalChartTags = staticCompositionLocalOf<ChartTagUiStore?> { null 
             item(key = "terms") { AnalysisReveal(3) { AbilityTagRankings(data) { selected = it } } }
             if (data.strengths.isNotEmpty()) item(key = "strengths") { AnalysisReveal(3) { Text("相对优势 · " + data.axes.filter { it.id in data.strengths }.joinToString { it.name }, fontWeight = FontWeight.Bold) } }
             if (data.weaknesses.isNotEmpty()) item(key = "weaknesses") { AnalysisReveal(4) { Text("相对短板 · " + data.axes.filter { it.id in data.weaknesses }.joinToString { it.name }, fontWeight = FontWeight.Bold) } }
+            if (data.algorithmVersion in setOf("best30-tags-v4-full-save", "best30-tags-v3-shares", "best30-tags-v2", "best30-tags-v1")) item {
+                Text("当前为旧版参考谱面，更新服务端并刷新后生效", style = MaterialTheme.typography.labelMedium)
+            }
             if (data.coveredCount == 0) item { Text("暂无有效谱面标签", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             items(data.axes, key = { it.id }) { axis -> AnalysisReveal(3, Modifier.animateItem()) { AbilityAxisCard(axis) { selected = it } } }
         }
     }
     if (info) AlertDialog(onDismissRequest = { info = false }, title = { Text("分析方法") }, text = {
         Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
-            Text("五维图使用当前存档最佳成绩中的不同谱面，按有效标签的可信度和维度映射累计贡献，再除以该谱面有效标签的映射总量。多个同维度技巧增加该谱面的能力占比；维度数值仍为加权平均 RKS。可信权重为（赞成－反对）÷（赞成＋反对＋2）。\n\n细分词条从完整存档选取各自表现最好的最多 5 张谱面，展示可信加权平均 RKS。排序比较本人在相近定数（±0.3）其他技巧谱面上的表现，以最多 5 张成绩的 RKS/定数均值作为基准；不足 3 张对照时退回本人前 30 张平均 RKS，并限制在谱面定数以内。相对差值按可信度加权，以两个中性样本向零收缩，减少偶然成绩影响。\n\n两侧各最多 3 项且不重复。少于 3 张谱面、3 位不同支持者或缺少同定数对照时仍展示，标为初步或待验证，不直接认定明确短板。持平时展示已识别词条，差异较小时标记表现接近。缺少标签不代表能力为零。\n\n倾向图围绕维度均值展开，实力图从零起算；图形展开不改变原始数值。空心节点表示初步结果。结果来自已游玩谱面的最佳成绩记录，不能代表所有谱面的表现。")
+            Text("五维图使用当前存档最佳成绩中的不同谱面，按有效标签的可信度和维度映射累计贡献，再除以该谱面有效标签的映射总量。参考谱面要求该维占谱内总权重至少 30%、达到主维权重的 60%，且该谱该维至少有两位不同支持者。主维谱优先，同档按单谱 RKS、谱内占比排序。维度数值仍为加权平均 RKS。可信权重为（赞成－反对）÷（赞成＋反对＋2）。\n\n细分词条从完整存档选取 RKS 最高的至多 5 张谱面，与本人定数差在 ±0.3 内的其他谱面比较。对照至少 3 张，使用其中 RKS 最高的至多 5 张。相对差值按标签可信度加权，并向零收缩。\n\n词条至少需要 3 张样本、3 位不同支持者，且每张样本均有同难度对照。相对差值达到 +0.05 RKS 列入擅长，达到 −0.05 RKS 列入薄弱，各最多 3 项。点击词条可查看等效 RKS 和样本谱面。\n\n倾向图围绕维度均值展开，实力图从零起算；图形展开不改变原始数值。空心节点表示初步结果。结果来自已游玩谱面的最佳成绩记录，不能代表所有谱面的表现。")
         }
     }, confirmButton = { TextButton(onClick = { info = false }) { Text("关闭") } })
     selected?.let { r -> val song = store.repository.songDetail(r.songId, state.snapshot); if (song != null) androidx.compose.ui.window.Dialog(onDismissRequest = { selected = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { Surface(Modifier.fillMaxSize()) { AnalysisSongDetail(song, state) { selected = null } } } }
@@ -293,59 +220,94 @@ internal val LocalChartTags = staticCompositionLocalOf<ChartTagUiStore?> { null 
 }
 
 @Composable internal fun AbilityTagRankings(data: ComprehensiveAnalysis, onOpenChart: (AbilityRepresentative) -> Unit = {}) {
+    val samples = data.identifiedTags
+    val strong = data.rankedTags(true)
+    val weak = data.rankedTags(false)
+    val hasRankings = strong.isNotEmpty() || weak.isNotEmpty()
+    var showSamples by rememberSaveable { mutableStateOf(false) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        if (data.tagStatus in listOf("single", "tied")) {
-            Text(if(data.tagStatus=="tied") "表现接近" else "已识别词条",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                data.identifiedTags.forEach { tag ->
-                    AssistChip(onClick={tag.representatives.firstOrNull()?.let(onOpenChart)},label={Text(tag.name+" · %.2f".format(tag.score)+if(tag.preliminary) " · 初步" else "")})
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (hasRankings) {
+                BoxWithConstraints {
+                    @Composable fun group(title: String, tags: List<AbilityTagStat>, modifier: Modifier) {
+                        Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                            if (tags.isEmpty()) Text(data.tagEmptyMessage(), style = MaterialTheme.typography.bodySmall)
+                            tags.forEach { tag ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { selectedId = tag.id }.padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(tag.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    Text("%+.2f RKS".format(tag.rankingScore), color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                    if (maxWidth < 300.dp) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        group("擅长词条", strong, Modifier.fillMaxWidth())
+                        group("薄弱词条", weak, Modifier.fillMaxWidth())
+                    } else Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        group("擅长词条", strong, Modifier.weight(1f))
+                        group("薄弱词条", weak, Modifier.weight(1f))
+                    }
+                }
+                TextButton(onClick = { showSamples = !showSamples }) {
+                    Text(if (showSamples) "收起样本词条" else "查看样本词条")
+                }
+            } else {
+                Text(data.tagEmptyMessage(), style = MaterialTheme.typography.bodyMedium)
+                if (data.tagStatus == "no_tags") data.tagSuggestions.firstOrNull()?.let { chart ->
+                    TextButton(onClick = { onOpenChart(chart) }) { Text("添加谱面标签") }
                 }
             }
-            if(data.tagStatus=="single") Text(data.tagEmptyMessage(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (data.identifiedTags.isEmpty()) {
-            Text(data.tagEmptyMessage(),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            if(data.tagStatus=="no_tags")data.tagSuggestions.firstOrNull()?.let { chart -> TextButton(onClick={onOpenChart(chart)}) {Text("添加谱面标签")} }
-        } else {
-        BoxWithConstraints {
-            @Composable fun group(strong: Boolean, modifier: Modifier) {
-                val tags=data.rankedTags(strong)
-                Column(modifier, verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Text(if(strong)"擅长词条" else "薄弱词条",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleSmall)
-                    if(tags.isEmpty())Text(data.tagEmptyMessage(),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    tags.forEach {tag->
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(tag.name,style=MaterialTheme.typography.bodyMedium)
-                                if(tag.preliminary) Text(if(strong) "初步" else "待验证",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text("%.2f".format(tag.score),color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelLarge)
-                        }
+            if (samples.isNotEmpty() && (!hasRankings || showSamples)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    samples.forEach { tag ->
+                        AssistChip(onClick = { selectedId = tag.id }, label = { Text(tag.name) })
                     }
                 }
             }
-            if(maxWidth<300.dp)Column(verticalArrangement=Arrangement.spacedBy(24.dp)) {group(true,Modifier.fillMaxWidth());group(false,Modifier.fillMaxWidth())}
-            else Row(horizontalArrangement=Arrangement.spacedBy(24.dp)) {group(true,Modifier.weight(1f));group(false,Modifier.weight(1f))}
         }
-        if(data.tagStatus=="close")Text("表现接近",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        }
+    }
+
+    samples.firstOrNull { it.id == selectedId }?.let { tag ->
+        AlertDialog(
+            onDismissRequest = { selectedId = null },
+            title = { Text(tag.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("等效 RKS · %.2f".format(tag.score))
+                    if (tag.preliminary) Text("证据不足", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    tag.representatives.forEach { chart ->
+                        TextButton(onClick = { selectedId = null; onOpenChart(chart) }) {
+                            Text("%s · %s · %.2f RKS".format(chart.songName, chart.difficulty, chart.rks))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedId = null }) { Text("关闭") } },
+        )
     }
 }
 
 @Composable internal fun AbilityAxisCard(axis: AbilityAxis, onOpenChart: (AbilityRepresentative) -> Unit) {
-    val charts = remember(axis) { axis.allCharts }
-    var expanded by rememberSaveable(axis.id, charts) { mutableStateOf(false) }
+    val remaining = remember(axis) { axis.allCharts.filterNot { it in axis.representatives } }
+    var expanded by rememberSaveable(axis) { mutableStateOf(false) }
     val arrowRotation by animateFloatAsState(if (expanded) 180f else 0f, appSpring(), label = "contribution-arrow")
     Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row { Text(axis.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text(axis.score?.let { "%.4f".format(it) } ?: "—", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold) }
         Text("${axis.sampleCount} 张谱面" + if (axis.preliminary && axis.score != null) " · 初步结果" else "", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         @Composable fun chartRow(r: AbilityRepresentative) { Row(Modifier.fillMaxWidth().clickable { onOpenChart(r) }.padding(vertical = 8.dp)) { Text("${r.songName} · ${r.difficulty}", Modifier.weight(1f)); Text("%.4f".format(r.rks)) } }
-        charts.take(3).forEach { chartRow(it) }
+        if (!expanded && axis.representatives.isEmpty()) Text("暂无代表谱面", style = MaterialTheme.typography.bodyMedium)
+        axis.representatives.forEach { chartRow(it) }
         AnimatedVisibility(expanded, enter = fadeIn(appTween(140)) + expandVertically(appTween(220)), exit = fadeOut(appTween(100)) + shrinkVertically(appTween(180))) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { charts.drop(3).forEach { chartRow(it) } }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { remaining.forEach { chartRow(it) } }
         }
-        if (charts.size > 3) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.End)) { Text(if (expanded) "收起" else "展开全部（${charts.size}）"); Icon(Icons.Default.ExpandMore, null, Modifier.graphicsLayer { rotationZ = arrowRotation }) }
+        if (remaining.isNotEmpty()) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.End)) { Text(if (expanded) "收起" else "展开全部（${axis.sampleCount}）"); Icon(Icons.Default.ExpandMore, null, Modifier.graphicsLayer { rotationZ = arrowRotation }) }
     } }
 }
 

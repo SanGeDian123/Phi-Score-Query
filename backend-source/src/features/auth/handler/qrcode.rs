@@ -241,10 +241,10 @@ pub(crate) async fn post_qrcode(
         dur_ms = t_qrcode.elapsed().as_millis(),
         "auth performance"
     );
-    let qrcode_base64 = format!(
-        "data:image/svg+xml;base64,{}",
-        base64::prelude::BASE64_STANDARD.encode(image)
-    );
+    let prefix = "data:image/svg+xml;base64,";
+    let mut qrcode_base64 = String::with_capacity(prefix.len() + image.len().div_ceil(3) * 4);
+    qrcode_base64.push_str(prefix);
+    base64::prelude::BASE64_STANDARD.encode_string(image, &mut qrcode_base64);
 
     let interval_secs = device.interval.unwrap_or(5);
     let t_cache_set = Instant::now();

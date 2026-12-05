@@ -1,16 +1,17 @@
 import { Fragment, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SponsorNickname } from '../Support';
 import { Download, Image as ImageIcon, Search, Share2, ChevronRight, ChevronDown, ChevronUp, History } from 'lucide-react';
 import { api, artwork, imageRequest } from '../api';
 import { localRead, localWrite } from '../storage';
 import './rks-trend.css';
-import { best, challengeLabel, difficulties, fmt, grade, gradeSummary, perfect, p30Rks, scoreText, updatedScoreLabel, type Score, type Song } from '../core';
-import { Art, Avatar, Collapse, DragScroll, Empty, ImageViewer, Loading, Modal, PageHeader, ScoreRow, Tabs, saveBlob, useBlobUrl } from '../components';
+import { best, challengeLabel, difficulties, fmt, grade, gradeSummary, perfect, p30Rks, rankingImageStyles, scoreText, updatedScoreLabel, type Score, type Song } from '../core';
+import { Art, Avatar, Collapse, DragScroll, Empty, ImageViewer, Loading, Modal, PageHeader, ScoreRow, StyleSetting, Tabs, saveBlob, useBlobUrl } from '../components';
 import { usePSQ } from '../state';
 import { ChartTags, useTags } from '../chart-tags';
 import { renderSong } from '../renderers';
 import { reducedMotion, useContentMotion } from '../motion';
 
-const PLAYER_LEADERBOARD_LIMIT = 3000;
+const PLAYER_LEADERBOARD_LIMIT = 5_000;
 
 function AnimatedNumber({ value, digits = 4, className = '' }: { value: number; digits?: number; className?: string }) {
   const ref = useRef<HTMLSpanElement>(null), current = useRef(value);
@@ -70,15 +71,23 @@ export function Scores({ go }: { go: (page: string) => void }) {
     {tab !== 'B30' && rows.length > visible && <button className="text-button" onClick={() => setVisible(v => v + 60)}>加载更多</button>}
   </section>;
 }
+const songVersionOrder = new Intl.Collator('zh-CN', { numeric: true });
+const songSortOptions = [
+  ['constant-desc', '定数倒序'], ['constant-asc', '定数正序'], ['version-asc', '上线版本正序'], ['version-desc', '上线版本倒序'],
+];
+const songFilterDefaults = { level: '全部', constant: '', chapter: '', version: '', order: 'constant-desc', diffs: [...difficulties] as string[], tags: [] as string[] };
+type SongFilterOptions = typeof songFilterDefaults;
+type SongBrowserOptions = SongFilterOptions & { query: string; view: string; limit: number; scroll: number };
+
 export function SongSearch({ go }: { go: (page: string) => void }) {
   const { songs, account, timeRewind, notify } = usePSQ(), { catalog, summary, available } = useTags();
   const key = 'psq:song-browser:' + account + ':' + timeRewind;
   const initial = () => { try { return JSON.parse(sessionStorage.getItem(key) || 'null') || {}; } catch { return {}; } };
-  const [options, setOptions] = useState(() => ({ query: '', level: '全部', diffs: [...difficulties] as string[], tags: [] as string[], view: '谱面', limit: 160, scroll: 0, ...initial() }));
+  const [options, setOptions] = useState<SongBrowserOptions>(() => ({ ...songFilterDefaults, query: '', view: '谱面', limit: 160, scroll: 0, ...initial() }));
   const current = useRef(options); current.current = options;
   const leaving = useRef(false), restored = useRef(false);
   const [searchReady, setSearchReady] = useState(!options.query.trim());
-  const [remoteIds, setRemoteIds] = useState<string[]>([]), [searching, setSearching] = useState(false), [tagPicker, setTagPicker] = useState(false);
+  const [remoteIds, setRemoteIds] = useState<string[]>([]), [searching, setSearching] = useState(false), [draft, setDraft] = useState<SongFilterOptions | null>(null);
   const change = (patch: Partial<typeof options>) => { setOptions((o: typeof options) => ({ ...o, ...patch, limit: 160, scroll: 0 })); document.querySelector('.main-content')?.scrollTo(0, 0); window.scrollTo({ top: 0, behavior: 'instant' }); };
   useLayoutEffect(() => {
     if (restored.current || !searchReady || !songs.length) return;
@@ -110,25 +119,96 @@ export function SongSearch({ go }: { go: (page: string) => void }) {
     const result: { song: Song; difficulty: string; constant: number }[] = [];
     for (const song of songs as Song[]) {
       if (q && !ids.has(song.id) && ![song.name, song.id, song.composer, song.chapter].some(v => v?.toLowerCase().includes(q))) continue;
-      for (const d of difficulties) { const c = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (c == null || !Number.isFinite(c) || c <= 0 || !options.diffs.includes(d) || (options.level !== '全部' && Math.floor(c) !== Number(options.level))) continue; if (!timeRewind && available && options.tags.some((tag: string) => !tagMap.get(song.id + ':' + d)?.has(tag))) continue; result.push({ song, difficulty: d, constant: c }); }
+      if ((options.chapter && song.chapter !== options.chapter) || (options.version && song.release?.version !== options.version)) continue;
+      for (const d of difficulties) {
+        const c = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants];
+        if (c == null || !Number.isFinite(c) || c <= 0 || !options.diffs.includes(d) ||
+            (options.level !== '全部' && Math.floor(c) !== Number(options.level)) ||
+            (options.constant && c !== Number(options.constant))) continue;
+        if (!timeRewind && available && options.tags.some(tag => !tagMap.get(song.id + ':' + d)?.has(tag))) continue;
+        result.push({ song, difficulty: d, constant: c });
+      }
     }
-    return result.sort((a, b) => b.constant - a.constant || a.song.name.localeCompare(b.song.name) || difficulties.indexOf(a.difficulty as any) - difficulties.indexOf(b.difficulty as any));
-  }, [songs, remoteIds, options.query, options.level, options.diffs, options.tags, summary, timeRewind, available]);
-  const levels = [...new Set((songs as Song[]).flatMap(s => Object.values(s.chartConstants).filter((v): v is number => v != null && Number.isFinite(v) && v > 0).map(Math.floor)))].sort((a, b) => b - a);
-  const groups = new Map<number, typeof charts>(); for (const chart of charts.slice(0, options.limit)) { const entries = groups.get(chart.constant) || []; entries.push(chart); groups.set(chart.constant, entries); }
+    return result.sort((a, b) => {
+      if (options.order.startsWith('version')) {
+        const aVersion = a.song.release?.version, bVersion = b.song.release?.version;
+        if (!aVersion && bVersion) return 1;
+        if (aVersion && !bVersion) return -1;
+        if (aVersion && bVersion) {
+          const byVersion = songVersionOrder.compare(aVersion, bVersion);
+          if (byVersion) return options.order === 'version-asc' ? byVersion : -byVersion;
+        }
+      }
+      const byConstant = options.order === 'constant-asc' ? a.constant - b.constant : b.constant - a.constant;
+      return byConstant || a.song.name.localeCompare(b.song.name) || difficulties.indexOf(a.difficulty as any) - difficulties.indexOf(b.difficulty as any);
+    });
+  }, [songs, remoteIds, options, summary, timeRewind, available]);
+  const { levels, constants, chapters, versions } = useMemo(() => {
+    const available = (songs as Song[]).flatMap(s => Object.values(s.chartConstants).filter((v): v is number => v != null && Number.isFinite(v) && v > 0));
+    return {
+      levels: [...new Set(available.map(Math.floor))].sort((a, b) => b - a),
+      constants: [...new Set(available)].sort((a, b) => b - a),
+      chapters: [...new Set((songs as Song[]).flatMap(s => s.chapter ? [s.chapter] : []))].sort(songVersionOrder.compare),
+      versions: [...new Set((songs as Song[]).flatMap(s => s.release?.version ? [s.release.version] : []))].sort((a, b) => songVersionOrder.compare(b, a)),
+    };
+  }, [songs]);
+  const byVersion = options.order.startsWith('version');
+  const groups = new Map<string, typeof charts>();
+  for (const chart of charts.slice(0, options.limit)) {
+    const group = byVersion ? (chart.song.release?.version ? 'v' + chart.song.release.version : '上线版本未知') : fmt(chart.constant, 1);
+    const entries = groups.get(group) || [];
+    entries.push(chart);
+    groups.set(group, entries);
+  }
+  const filterCount = [options.level !== '全部' || !!options.constant, !!options.chapter, !!options.version,
+    options.order !== 'constant-desc', options.diffs.length !== difficulties.length].filter(Boolean).length +
+    (!timeRewind && available ? options.tags.length : 0);
   const matchedSongs = [...new Map(charts.map(c => [c.song.id, c.song])).values()];
   const open = (songId: string, difficulty?: string) => {
     current.current.scroll = document.querySelector('.main-content')?.scrollTop || window.scrollY;
     sessionStorage.setItem(key, JSON.stringify(current.current)); leaving.current = true;
     go('song/' + encodeURIComponent(songId) + (difficulty ? '?difficulty=' + difficulty : ''));
   };
-  return <section className="page"><PageHeader title="单曲" /><div className="unified-song-toolbar"><div className="song-view-switch">{['谱面', '曲目'].map(view => <button key={view} className={'chip ' + (options.view === view ? 'selected' : '')} aria-pressed={options.view === view} onClick={() => change({ view })}>{view}</button>)}</div>{!timeRewind && available && catalog && <button className="text-button" onClick={() => setTagPicker(true)}>标签{options.tags.length ? ' · ' + options.tags.length : ''}</button>}</div>
+  return <section className="page"><PageHeader title="单曲" /><div className="unified-song-toolbar"><div className="song-view-switch">{['谱面', '曲目'].map(view => <button key={view} className={'chip ' + (options.view === view ? 'selected' : '')} aria-pressed={options.view === view} onClick={() => change({ view })}>{view}</button>)}</div><button className="button outline" onClick={() => setDraft({ ...options })}>筛选{filterCount ? ' · ' + filterCount : ''}</button></div>
     <div className="search-field"><Search size={19} /><input value={options.query} onChange={e => change({ query: e.target.value })} placeholder="曲名、别名、曲师或 ID" aria-label="搜索曲目" />{searching && <span className="muted small">搜索中</span>}</div>
-    <div className="song-filters"><DragScroll label="选择等级">{['全部', ...levels.map(String)].map(level => <button className={'chip ' + (options.level === level ? 'selected' : '')} key={level} onClick={() => change({ level })}>{level}</button>)}</DragScroll><DragScroll label="选择难度"><button className={'chip ' + (options.diffs.length === 4 ? 'selected' : '')} onClick={() => change({ diffs: [...difficulties] })}>全部</button>{difficulties.map(d => <button className={'chip ' + (options.diffs.includes(d) ? 'selected' : '')} key={d} aria-pressed={options.diffs.includes(d)} onClick={() => change({ diffs: options.diffs.includes(d) ? options.diffs.filter((v: string) => v !== d) : [...options.diffs, d] })}>{d}</button>)}</DragScroll></div>
-    {!!options.tags.length && !timeRewind && available && <div className="song-tag-filter">{options.tags.map((id: string) => <button className="chip selected" key={id} onClick={() => change({ tags: options.tags.filter((t: string) => t !== id) })}>{activeTags.find(t => t.id === id)?.name || id} ×</button>)}</div>}
-    {options.view === '谱面' ? [...groups.entries()].map(([constant, entries]) => <section className="stack" key={constant}><h3 className="constant-header">{fmt(constant, 1)}</h3><div className="constant-grid">{entries.map(c => <button className="constant-card" aria-label={c.song.name + ' ' + c.difficulty + ' ' + fmt(c.constant, 1)} key={c.song.id + c.difficulty} onClick={() => open(c.song.id, c.difficulty)}><Art songId={c.song.id} /><div><h3>{c.song.name}</h3><div className="constant-meta"><span className={'difficulty ' + c.difficulty}>{c.difficulty}</span><strong className={'difficulty-text ' + c.difficulty}>{fmt(c.constant, 1)}</strong><ChevronRight size={18} className="muted" /></div></div></button>)}</div></section>) : <div className="unified-song-grid">{matchedSongs.slice(0, options.limit).map(song => <SongTile key={song.id} song={song} onClick={() => open(song.id)} />)}</div>}
+    <DragScroll label="选择等级">
+      {['全部', ...levels.map(String)].map(level => {
+        const selected = !options.constant && options.level === level;
+        return <button type="button" className={'chip' + (selected ? ' selected' : '')} key={level}
+          aria-pressed={selected} onClick={() => change({ level, constant: '' })}>{level}</button>;
+      })}
+    </DragScroll>
+    {options.view === '谱面' ? [...groups.entries()].map(([constant, entries]) => <section className="stack" key={constant}><h3 className="constant-header">{constant}</h3><div className="constant-grid">{entries.map(c => <button className="constant-card" aria-label={c.song.name + ' ' + c.difficulty + ' ' + fmt(c.constant, 1)} key={c.song.id + c.difficulty} onClick={() => open(c.song.id, c.difficulty)}><Art songId={c.song.id} /><div><h3>{c.song.name}</h3><div className="constant-meta"><span className={'difficulty ' + c.difficulty}>{c.difficulty}</span><strong className={'difficulty-text ' + c.difficulty}>{fmt(c.constant, 1)}</strong><ChevronRight size={18} className="muted" /></div></div></button>)}</div></section>) : <div className="unified-song-grid">{matchedSongs.slice(0, options.limit).map(song => <SongTile key={song.id} song={song} onClick={() => open(song.id)} />)}</div>}
     {!charts.length && <Empty title="没有匹配的谱面" />}{(options.view === '谱面' ? charts.length : matchedSongs.length) > options.limit && <button className="text-button" onClick={() => setOptions((o: typeof options) => ({ ...o, limit: o.limit + 160 }))}>加载更多</button>}
-    {tagPicker && catalog && <Modal title="谱面标签" onClose={() => setTagPicker(false)} wide><div className="stack">{catalog.dimensions.map(d => <section key={d.id}><h3>{d.name}</h3><div className="song-tag-filter">{activeTags.filter(t => t.weights[d.id]).map(t => <button className={'chip ' + (options.tags.includes(t.id) ? 'selected' : '')} key={t.id} title={t.description} aria-pressed={options.tags.includes(t.id)} onClick={() => change({ tags: options.tags.includes(t.id) ? options.tags.filter((v: string) => v !== t.id) : [...options.tags, t.id] })}>{t.name}</button>)}</div></section>)}</div><div className="modal-actions"><button className="text-button" onClick={() => change({ tags: [] })}>清除</button><button className="button primary" onClick={() => setTagPicker(false)}>完成</button></div></Modal>}
+    {draft && <Modal title="筛选谱面" onClose={() => setDraft(null)} wide>
+      <div className="stack">
+        <div className="song-filter-fields">
+          <label className="field"><span>定数</span><select value={draft.constant ? 'c:' + draft.constant : draft.level === '全部' ? '' : 'l:' + draft.level} onChange={event => {
+            const [kind, value] = event.target.value.split(':');
+            setDraft({ ...draft, constant: kind === 'c' ? value : '', level: kind === 'l' ? value : '全部' });
+          }}>
+            <option value="">不限</option>
+            <optgroup label="整数等级">{levels.map(level => <option key={level} value={'l:' + level}>{level}级</option>)}</optgroup>
+            <optgroup label="精确定数">{constants.map(constant => <option key={constant} value={'c:' + constant}>{fmt(constant, 1)}</option>)}</optgroup>
+          </select></label>
+          <label className="field"><span>曲包</span><select value={draft.chapter} onChange={event => setDraft({ ...draft, chapter: event.target.value })}><option value="">不限</option>{chapters.map(chapter => <option key={chapter}>{chapter}</option>)}</select></label>
+          <label className="field"><span>上线版本</span><select value={draft.version} onChange={event => setDraft({ ...draft, version: event.target.value })}><option value="">不限</option>{versions.map(version => <option key={version} value={version}>v{version}</option>)}</select></label>
+          <label className="field"><span>排序</span><select value={draft.order} onChange={event => setDraft({ ...draft, order: event.target.value })}>{songSortOptions.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
+        </div>
+        <section><h3>难度</h3><div className="song-tag-filter">
+          <button className={'chip ' + (draft.diffs.length === difficulties.length ? 'selected' : '')} aria-pressed={draft.diffs.length === difficulties.length} onClick={() => setDraft({ ...draft, diffs: [...difficulties] })}>全部</button>
+          {difficulties.map(d => <button className={'chip ' + (draft.diffs.includes(d) ? 'selected' : '')} key={d} aria-pressed={draft.diffs.includes(d)} onClick={() => setDraft({ ...draft, diffs: draft.diffs.length === difficulties.length ? [d] : draft.diffs.includes(d) ? draft.diffs.filter(v => v !== d) : [...draft.diffs, d] })}>{d}</button>)}
+        </div></section>
+        {!timeRewind && available && catalog?.dimensions.map(d => {
+          const tags = activeTags.filter(t => t.weights[d.id]);
+          return tags.length > 0 && <section key={d.id}><h3>{d.name}</h3><div className="song-tag-filter">{tags.map(t => <button className={'chip ' + (draft.tags.includes(t.id) ? 'selected' : '')} key={t.id} title={t.description} aria-pressed={draft.tags.includes(t.id)} onClick={() => setDraft({ ...draft, tags: draft.tags.includes(t.id) ? draft.tags.filter(v => v !== t.id) : [...draft.tags, t.id] })}>{t.name}</button>)}</div></section>;
+        })}
+      </div>
+      <div className="modal-actions">
+        <button className="text-button" onClick={() => setDraft(songFilterDefaults)}>重置</button>
+        <button className="button primary" onClick={() => { change({ ...draft, diffs: draft.diffs.length ? draft.diffs : [...difficulties] }); setDraft(null); }}>应用</button>
+      </div>
+    </Modal>}
   </section>;
 }
 function SongTile({ song, onClick }: { song: Song; onClick: () => void }) {
@@ -148,11 +228,11 @@ export function SongDetail({ id, go, difficulty, returnTo = 'song' }: { id: stri
     catch (e) { notify((e as Error).message); } finally { setBusy(false); }
   };
   if (!song) return <section className="page"><PageHeader title="单曲" onBack={() => go('song')} /><Empty title="曲目暂未收录" /></section>;
-  return <section className="page"><PageHeader title={song.name} subtitle={song.composer} onBack={() => go(returnTo)} /><button className="art-banner" onClick={() => setArtView(true)}><Art songId={song.id} full /></button><section className="card metadata-card"><p><span>曲师</span><strong>{song.composer || '—'}</strong></p><p><span>曲绘</span><strong>{song.illustrator || '—'}</strong></p><p><span>章节</span><strong>{song.chapter || '—'}</strong></p></section><button className="button primary" onClick={render} disabled={busy}><ImageIcon size={19} />{busy ? '正在生成单曲成绩图…' : '生成单曲成绩图'}</button>{url && <button className="image-preview-button" onClick={() => setViewer(true)}><img alt="单曲成绩图" src={url} /></button>}<h2 className="section-label">谱面信息</h2><div className="chart-details">{difficulties.map(d => { const constant = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (constant == null || !Number.isFinite(constant) || constant <= 0) return null; const score = records.find(r => r.difficulty === d), detail = song.charts?.[d]; return <section className="card chart-detail" id={"chart-" + d} key={d}><div className="section-heading"><span className={'difficulty ' + d}>{d} {fmt(constant, 1)}</span>{score && <span className="accent">{grade(score.score, score.isFullCombo)}</span>}</div><div className="metadata-card"><p><span>谱师</span><strong>{detail?.charter || '—'}</strong></p><p><span>物量</span><strong>{detail?.notes ?? '—'}</strong></p></div>{score ? <div className="detail-score"><strong>{scoreText(score.score)}</strong><span>ACC {fmt(score.accuracy)}%</span><span className="accent">RKS {fmt(score.rks)}</span>{score.pushAcc != null && <span className="muted small">推分 ACC {fmt(score.pushAcc)}%</span>}</div> : <p className="muted small">暂无成绩</p>}<ChartTags songId={id} difficulty={d} /></section>; })}</div>{viewer && image && <ImageViewer blob={image} title="单曲成绩图" onClose={() => setViewer(false)} />}{artView && <ImageViewer url={artwork(id, true)} title={song.name} onClose={() => setArtView(false)} />}</section>;
+  return <section className="page"><PageHeader title={song.name} subtitle={song.composer} onBack={() => go(returnTo)} /><button className="art-banner" onClick={() => setArtView(true)}><Art songId={song.id} full /></button><section className="card metadata-card"><p><span>曲师</span><strong>{song.composer || '—'}</strong></p><p><span>曲绘</span><strong>{song.illustrator || '—'}</strong></p><p><span>章节</span><strong>{song.chapter || '—'}</strong></p><p><span>上线版本</span><strong>{song.release ? 'v' + song.release.version : '未知'}</strong></p>{song.release?.addedCharts && Object.keys(song.release.addedCharts).length > 0 && <p><span>追加谱面</span><strong>{Object.entries(song.release.addedCharts).map(([level, version]) => level + ' · v' + version).join(' / ')}</strong></p>}</section><button className="button primary" onClick={render} disabled={busy}><ImageIcon size={19} />{busy ? '正在生成单曲成绩图…' : '生成单曲成绩图'}</button>{url && <button className="image-preview-button" onClick={() => setViewer(true)}><img alt="单曲成绩图" src={url} /></button>}<h2 className="section-label">谱面信息</h2><div className="chart-details">{difficulties.map(d => { const constant = song.chartConstants[d.toLowerCase() as keyof typeof song.chartConstants]; if (constant == null || !Number.isFinite(constant) || constant <= 0) return null; const score = records.find(r => r.difficulty === d), detail = song.charts?.[d]; return <section className="card chart-detail" id={"chart-" + d} key={d}><div className="section-heading"><span className={'difficulty ' + d}>{d} {fmt(constant, 1)}</span>{score && <span className="accent">{grade(score.score, score.isFullCombo)}</span>}</div><div className="metadata-card"><p><span>谱师</span><strong>{detail?.charter || '—'}</strong></p><p><span>物量</span><strong>{detail?.notes ?? '—'}</strong></p></div>{score ? <div className="detail-score"><strong>{scoreText(score.score)}</strong><span>ACC {fmt(score.accuracy)}%</span><span className="accent">RKS {fmt(score.rks)}</span>{score.pushAcc != null && <span className="muted small">推分 ACC {fmt(score.pushAcc)}%</span>}</div> : <p className="muted small">暂无成绩</p>}<ChartTags songId={id} difficulty={d} /></section>; })}</div>{viewer && image && <ImageViewer blob={image} title="单曲成绩图" onClose={() => setViewer(false)} />}{artView && <ImageViewer url={artwork(id, true)} title={song.name} onClose={() => setArtView(false)} />}</section>;
 }
 export function ConstantTable({ go }: { go: (page: string) => void }) { return <SongSearch go={go} />; }
 export function Images() {
-  const { images, generating, generateImage, notify, timeRewind } = usePSQ();
+  const { images, generating, generateImage, notify, preferences, setPreference, timeRewind } = usePSQ();
   const [tab, setTab] = useState('B30'), [n, setN] = useState('30'), [viewer, setViewer] = useState(false);
   const kind = timeRewind ? 'B30' : tab, label = timeRewind ? 'B19' : kind;
   const blob: Blob | undefined = images[kind], url = useBlobUrl(blob);
@@ -161,6 +241,10 @@ export function Images() {
   return <section className="page"><PageHeader title={timeRewind ? 'B19 图片' : '成绩图片'} />
     {!timeRewind && <Tabs values={['B30', 'P30', 'Best N']} value={tab} onChange={setTab} />}
     {kind === 'Best N' && <label className="field"><span>谱面数量</span><input type="number" inputMode="numeric" min="1" max="200" value={n} onChange={e => setN(e.target.value)} /><small className="muted">至多支持200张谱面</small></label>}
+    <div className="card settings-list">
+      <StyleSetting label="生成样式" value={preferences.imageStyle} choices={rankingImageStyles}
+        onChange={value => setPreference('imageStyle', value)} disabled={!!generating} />
+    </div>
     <button className="button primary full" disabled={!!generating || (kind === 'Best N' && !valid)} onClick={() => generateImage(kind, Number(n))}><ImageIcon size={19} />{generating === kind ? '正在生成…' : '生成 ' + label + ' 成绩图'}</button>
     {generating && <Loading text={'正在后台生成 ' + (timeRewind ? 'B19' : generating) + ' 成绩图…'} />}
     {url ? <><button className="image-preview-button" onClick={() => setViewer(true)}><img alt={label + ' 成绩图'} src={url} /></button><div className="button-row"><button className="button outline" onClick={() => download()}><Download size={18} />保存图片</button><button className="button outline" onClick={() => download(true)}><Share2 size={18} />分享</button></div></> : <Empty title="暂无成绩图" detail="生成后可保存、分享和放大查看" />}
@@ -206,10 +290,10 @@ export function Leaderboard({ go }: { go: (page: string) => void }) {
   const percentile = me?.percentile ?? (me?.rank > 0 && total ? (total - me.rank) / total * 100 : 0);
   return <section className="page leaderboard-page"><PageHeader title="排行榜" subtitle={me ? '共 ' + total.toLocaleString('zh-CN') + ' 位公开玩家' : '公开玩家 RKS 排名'} refresh={load} loading={loading} />
     {loading && !me ? <Loading /> : !me ? <Empty title="暂未读取排行榜" detail="刷新后会提交当前存档 RKS，并读取公开 Ranklist。" action={load} label="读取排行榜" /> : <>
-      <button className="current-player-rank" onClick={jumpToOwn} aria-label={ownIndex >= 0 ? '跳转到我的排名' : undefined} type="button"><Avatar avatar={snapshot?.avatar} name={snapshot?.nickname || '当前玩家'} /><div className="current-player-copy"><h2>{snapshot?.nickname || '当前玩家'}</h2>{!!snapshot?.challengeModeRank && <strong>课题模式 {challengeLabel(snapshot.challengeModeRank)}</strong>}<p>{me.rank > PLAYER_LEADERBOARD_LIMIT ? '当前排名不在前 ' + PLAYER_LEADERBOARD_LIMIT.toLocaleString('zh-CN') + ' 名' : me.rank > 0 ? '超过 ' + fmt(percentile, 2) + '% 的公开玩家' : '刷新存档后生成排名'}</p></div><div className="current-player-score"><strong>{me.rank > 0 ? '#' + me.rank : '--'}</strong><span>{fmt(me.score)} RKS</span></div></button>
+      <button className="current-player-rank" onClick={jumpToOwn} aria-label={ownIndex >= 0 ? '跳转到我的排名' : undefined} type="button"><Avatar avatar={snapshot?.avatar} name={snapshot?.nickname || '当前玩家'} /><div className="current-player-copy"><h2><SponsorNickname name={snapshot?.nickname || '当前玩家'} sponsorHighlight={me.sponsorHighlight} /></h2>{!!snapshot?.challengeModeRank && <strong>课题模式 {challengeLabel(snapshot.challengeModeRank)}</strong>}<p>{me.rank > PLAYER_LEADERBOARD_LIMIT ? '当前排名不在前 ' + PLAYER_LEADERBOARD_LIMIT.toLocaleString('zh-CN') + ' 名' : me.rank > 0 ? '超过 ' + fmt(percentile, 2) + '% 的公开玩家' : '刷新存档后生成排名'}</p></div><div className="current-player-score"><strong>{me.rank > 0 ? '#' + me.rank : '--'}</strong><span>{fmt(me.score)} RKS</span></div></button>
       <h2 className="leaderboard-label accent">排名</h2><div className="rank-list" role="list" ref={list}>{items.slice(0, limit).map(entry => {
         const name = entry.nickname?.trim() || entry.alias?.trim() || 'Phigros Player';
-        return <div className="rank-row" role="listitem" aria-label={'#' + entry.rank + ' ' + name + ' · ' + fmt(entry.score) + ' RKS'} key={entry.rank} data-rank={entry.rank}><strong className={'rank-number' + (entry.rank <= 3 ? ' rank-top' : '')}>#{entry.rank}</strong><Avatar avatar={entry.avatar} name={name} /><div className="rank-name"><h3>{name}</h3>{!!entry.challengeModeRank && <span className="accent">课题 {challengeLabel(entry.challengeModeRank)}</span>}</div><div className="rank-score"><strong className="accent">{fmt(entry.score)}</strong><small className="muted">RKS</small></div></div>;
+        return <div className="rank-row" role="listitem" aria-label={'#' + entry.rank + ' ' + name + ' · ' + fmt(entry.score) + ' RKS'} key={entry.rank} data-rank={entry.rank}><strong className={'rank-number' + (entry.rank <= 3 ? ' rank-top' : '')}>#{entry.rank}</strong><Avatar avatar={entry.avatar} name={name} /><div className="rank-name"><h3><SponsorNickname name={name} sponsorHighlight={entry.sponsorHighlight} /></h3>{!!entry.challengeModeRank && <span className="accent">课题 {challengeLabel(entry.challengeModeRank)}</span>}</div><div className="rank-score"><strong className="accent">{fmt(entry.score)}</strong><small className="muted">RKS</small></div></div>;
       })}</div>{!items.length && <p className="leaderboard-empty muted">还没有可公开显示的排行榜记录。玩家刷新存档后会自动加入。</p>}{limit < items.length && <div ref={sentinel} className="list-sentinel" />}
     </>}
     {showTop && <button className="leaderboard-to-top" aria-label="回到排行榜顶部" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}><ChevronUp size={24} /></button>}

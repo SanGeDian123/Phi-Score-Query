@@ -64,7 +64,7 @@ internal fun MusicGameLeaderboardCard(
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${row.rank}", color = AppAccent)
-                    Text(row.nickname, Modifier.weight(1f))
+                    SponsorNickname(row.nickname, row.sponsorHighlight, Modifier.weight(1f))
                     Text(musicGameRankValue(row.value, board), color = AppAccent)
                 }
             }

@@ -4,9 +4,12 @@ import kotlinx.serialization.Serializable
 
 @Serializable data class CheckinChart(val songId: String, val songName: String, val difficulty: String, val targetScore: Int, val targetAccuracy: Double)
 @Serializable data class CheckinRecord(val date: String, val coin: Long, val luck: Int, val quoteIndex: Int, val chart: CheckinChart? = null)
-@Serializable data class CheckinStatus(val serverDate: String, val month: String, val totalCoin: Long, val totalDays: Long, val today: CheckinRecord? = null, val dates: List<String> = emptyList())
-@Serializable data class CheckinRank(val rank: Int, val nickname: String, val totalDays: Long)
+@Serializable data class CheckinStatus(val serverDate: String, val month: String, val totalCoin: Long, val totalDays: Long, val today: CheckinRecord? = null, val dates: List<String> = emptyList(), val dailyOrder: Long? = null)
+@Serializable data class CheckinRank(val rank: Int, val nickname: String, val totalDays: Long, val sponsorHighlight: Boolean = false)
 @Serializable data class CheckinLeaderboard(val items: List<CheckinRank> = emptyList())
+
+@Serializable data class CheckinTimeRank(val rank: Long, val nickname: String, val checkedInAt: Long, val sponsorHighlight: Boolean = false)
+@Serializable data class CheckinTimeLeaderboard(val serverDate: String, val items: List<CheckinTimeRank> = emptyList())
 
 fun checkinLuckText(luck: Int): String = when {
     luck >= 85 -> listOf("长风破浪会有时", "春风得意马蹄疾", "扶摇直上九万里")[luck % 3]

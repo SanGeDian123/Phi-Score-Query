@@ -26,8 +26,8 @@ class AnalysisImageRendererTest {
         val names=listOf("读谱","底力","协调","多指","定位","节奏","长名称能力维度测试","新增能力")
         val values=listOf(16.50,16.30,16.60,16.10,16.20,16.35,16.25,16.45)
         val records=(0 until charts).map { i-> ScoreSnapshotEntry("s$i",listOf("Exoplanetary Mirage","Labyrinth in Kowloon: Walled World","长曲名测试：这是需要换行显示的谱面曲名")[i%3]+if(i<3)"" else " $i",if(i%4==3)"AT" else "IN",998765,99.78,16.65-i*.02,false,16.9) }
-        val axes=(0 until dimensions).map { i->AbilityAxis("d$i",names[i],values[i],charts,4,false,contributors=records.map {r->AbilityContribution(r.songId,r.songName,r.difficulty,r.rks,1.0)}) }
-        val terms=listOf("变速","交叉手","大跨度","三押","纵连","Hold 占手").mapIndexed {i,name->AbilityTagStat("t$i",name,16.8-i*.18,4,5,false)}
+        val axes=(0 until dimensions).map { i->AbilityAxis("d$i",names[i],values[i],charts,4,false,representatives=records.take(3).map { r -> AbilityRepresentative(r.songId,r.songName,r.difficulty,r.rks) },contributors=records.map {r->AbilityContribution(r.songId,r.songName,r.difficulty,r.rks,1.0)}) }
+        val terms=listOf("变速","交叉手","大跨度","三押","纵连","Hold 占手").mapIndexed {i,name->AbilityTagStat("t$i",name,16.8-i*.18,4,5,false, rankingScore=(2.5-i)*.2, difficultyMatched=true)}
         val analysis=ComprehensiveAnalysis("best30-tags-v3-shares",7,12,"2026-11-07T06:30:00Z",charts,charts,19.0,axes,tagStats=terms,strongestTags=listOf("t0","t1","t2"),weakestTags=listOf("t5","t4","t3"))
         val snapshot=B30Snapshot(16.5724,emptyList(),listOf("EZ","HD","IN","AT").associateWith {GradeCounts(315,182,46)},analysis.saveUpdatedAt,0,scoreRecords=records,playerProfile=PlayerProfile("PSQ Demo","",448),playerData="2 GB 248 MB")
         val covers=records.associate { r->
@@ -90,7 +90,10 @@ class AnalysisImageRendererTest {
     }
     @Test fun hiddenContributorsAreNeverFetchedByTheImageRenderer() {
         val (input,assets)=fixture(5,7)
-        assertEquals(setOf("s0","s1","s2"),input.analysis.imageCharts.map{it.songId}.toSet())
+        val axes = input.analysis.axes.mapIndexed { i, axis ->
+            axis.copy(representatives = if (i == 0) listOf(axis.contributors.last().asRepresentative()) else emptyList())
+        }
+        assertEquals(listOf("s6"), input.analysis.copy(axes = axes).imageCharts.map { it.songId })
         assertEquals(3,input.analysis.rankedTags(true).size)
         assertEquals("变速",input.analysis.rankedTags(true).first().name)
         assets.covers.values.forEach{it.recycle()}

@@ -1,5 +1,8 @@
 package xyz.plcliangpicup.phigrosscore.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -162,14 +165,27 @@ class AppRepository(
         val announcement = api.fetchAppAnnouncement()
         val lastSeenId = preferences.getString("last_seen_announcement_id", null)
         if (!announcement.isDisplayableAfter(lastSeenId)) return null
-        preferences.edit().putString("last_seen_announcement_id", announcement.id).apply()
         return announcement
+    }
+
+    internal fun markAnnouncementSeen(id: String) {
+        preferences.edit().putString("last_seen_announcement_id", id).apply()
     }
 
     suspend fun fetchAnnouncementHistory(): List<AppAnnouncement> =
         api.fetchAppAnnouncementHistory().displayableItems()
 
+    suspend fun fetchSponsors(): List<String> = api.fetchAppSponsors().names
+    suspend fun sponsorSettings(visible: Boolean? = null): SponsorSettings =
+        authenticatedCall { token -> api.sponsorSettings(token, visible) }
+
+    internal fun claimSponsorPromptForVisit(): Boolean = claimSponsorPromptForVisit(preferences)
+
+    internal fun completeSponsorVisit() = completeSponsorVisit(preferences)
+
     fun constantTableEntries(): List<ConstantTableEntry> = songCatalog.constantTableEntries()
+
+    internal fun bpCatalog(): List<BpChart> = songCatalog.bpCatalog()
 
     fun searchCatalogSongs(query: String): List<SongInfo> = songCatalog.search(query)
 
@@ -245,6 +261,7 @@ class AppRepository(
             chapter = song.chapter,
             charts = song.charts,
             records = records,
+            release = song.release,
         )
     }
 
@@ -334,13 +351,13 @@ class AppRepository(
     suspend fun downloadAppUpdate(
         update: AppUpdateManifest,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): File {
+    ): File = withContext(Dispatchers.IO) {
         val safeVersion = update.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destination = File(appContext.filesDir, "updates/Phi-Score-Query-$safeVersion.apk")
         val file = api.downloadAppUpdate(update, destination, onProgress)
         try {
             verifyDownloadedApk(file, update)
-            return file
+            file
         } catch (error: Throwable) {
             file.delete()
             throw error
@@ -487,16 +504,34 @@ class AppRepository(
         authenticatedCall { token -> api.checkin(token, month, submit) }.withoutUnknownTrack()
     suspend fun checkinLeaderboard(): CheckinLeaderboard =
         authenticatedCall { token -> api.checkinLeaderboard(token) }
+    suspend fun checkinTimeLeaderboard(): CheckinTimeLeaderboard =
+        authenticatedCall { token -> api.checkinTimeLeaderboard(token) }
 
-    suspend fun createMusicGame(kind: String, mode: String, count:Int=10, maxPlayers:Int=8): MusicGameStatus =
-        authenticatedCall { api.createMusicGame(it, kind, mode, count, maxPlayers) }
+    internal val defaultLetterCount: Int?
+        get() = preferences.getInt("music_game_default_letter_count", 0).takeIf { it in 1..20 }
+
+    internal fun setDefaultLetterCount(count: Int) {
+        preferences.edit().putInt("music_game_default_letter_count", count).apply()
+    }
+
+    internal suspend fun bpRoom(code: String, operation: String = "", body: kotlinx.serialization.json.JsonObject? = null): BpRoom =
+        authenticatedCall { api.bpRoom(it, code, operation, body) }
+
+    suspend fun createMusicGame(kind: String, mode: String, count: Int, maxPlayers: Int, scopes: List<String>): MusicGameStatus =
+        authenticatedCall { api.createMusicGame(it, kind, mode, count, maxPlayers, scopes) }
+    suspend fun fetchMusicGameScopes(): List<MusicGameScope> = authenticatedCall { api.fetchMusicGameScopes(it) }
     suspend fun joinMusicGame(code:String):MusicGameStatus = authenticatedCall { api.joinMusicGame(it,code) }
     suspend fun musicGameLeaderboard(kind:String,board:String,count:Int):MusicGameLeaderboard = authenticatedCall { api.fetchMusicGameLeaderboard(it,kind,board,count) }
     suspend fun fetchMusicGame(id: String): MusicGameStatus = authenticatedCall { api.fetchMusicGame(it, id) }
-    suspend fun musicGameAction(id: String, action: String, text: String = "", slot: Int? = null): MusicGameStatus =
-        authenticatedCall { api.musicGameAction(it, id, action, text, slot) }
-    suspend fun fetchMusicGameArtwork(id: String): ByteArray = authenticatedCall { api.fetchMusicGameArtwork(it, id) }
-    suspend fun fetchMusicGameArtworkSource(id:String,round:Int):ByteArray=authenticatedCall {api.fetchMusicGameArtworkSource(it,id,round)}
+    suspend fun musicGameAction(
+        id: String, action: String, text: String = "", slot: Int? = null, expectedRound: Int? = null,
+        expectedMatch: Int? = null, songCount: Int? = null,
+    ): MusicGameStatus =
+        authenticatedCall { api.musicGameAction(it, id, action, text, slot, expectedRound, expectedMatch, songCount) }
+    suspend fun fetchMusicGameArtwork(id: String, expectedMatch: Int): ByteArray =
+        authenticatedCall { api.fetchMusicGameArtwork(it, id, expectedMatch) }
+    suspend fun fetchMusicGameArtworkSource(id: String, round: Int, expectedMatch: Int): ByteArray =
+        authenticatedCall { api.fetchMusicGameArtworkSource(it, id, round, expectedMatch) }
 
     suspend fun startRksGuess(mode: String): RksGuessStatus =
         authenticatedCall { token -> api.startRksGuess(mode, token) }.withoutUnknownTracks()
@@ -537,6 +572,13 @@ class AppRepository(
                 fetchTop = { api.fetchLeaderboard(token) },
                 fetchMe = { api.fetchLeaderboardMe(token) },
             )
+        }
+    }
+
+    internal suspend fun fetchNextLeaderboardPage(board: LeaderboardSnapshot): LeaderboardSnapshot {
+        if (!board.hasMore) return board
+        return authenticatedCall { token ->
+            board.appendPage(api.fetchLeaderboard(token, offset = board.entries.size, cursor = board.nextCursor, pageSize = 1000))
         }
     }
 
@@ -954,6 +996,7 @@ class AppRepository(
                     illustrator = song?.illustrator ?: remote?.illustrator.orEmpty(),
                     chapter = song?.chapter.orEmpty(),
                     charts = song?.charts.orEmpty(),
+                    release = song?.release,
                     records = records.sortedBy { difficultyOrder(it.difficulty) }.map { record ->
                         val chartConstant = record.chartConstant
                             ?: song?.chartConstants?.get(record.difficulty.uppercase())

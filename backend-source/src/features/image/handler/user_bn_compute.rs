@@ -9,6 +9,7 @@ use crate::{
         renderer::RenderRecord,
         types::{UserRanking, UserScoreItem},
     },
+    features::save::models::DifficultyRecord,
     song_contract::SongCatalog,
 };
 
@@ -26,6 +27,7 @@ pub(super) struct UserBnComputeOutput {
     pub(super) ap_top_3_avg: Option<f64>,
     pub(super) best_27_avg: Option<f64>,
     pub(super) ap_top_3_scores: Vec<RenderRecord>,
+    pub(super) save_fc_candidates: HashSet<(String, String)>,
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -43,6 +45,7 @@ pub(super) fn build_user_bn_compute_output(
     let mut records: Vec<RenderRecord> = Vec::with_capacity(scores.len());
     let mut song_lookup_cache = HashMap::<String, Arc<_>>::with_capacity(scores.len());
     let mut seen_charts = HashSet::<(String, String)>::with_capacity(scores.len());
+    let mut save_fc_candidates = HashSet::new();
     let mut previous_rks: Option<f64> = None;
     for (idx, item) in scores.iter().enumerate() {
         // Both custom modes allow a top-three chart once in each independent group.
@@ -101,6 +104,11 @@ pub(super) fn build_user_bn_compute_output(
             }
             previous_rks = Some(rks);
         }
+        if custom && ranking == UserRanking::B30 && idx >= 3 && item.score.is_some()
+            && item.is_full_combo.is_none()
+        {
+            save_fc_candidates.insert((info.id.clone(), difficulty_label.to_string()));
+        }
         records.push(RenderRecord {
             song_id: info.id.clone(),
             song_name: info.name.clone(),
@@ -109,13 +117,13 @@ pub(super) fn build_user_bn_compute_output(
             acc,
             rks,
             difficulty_value: dv,
-            is_fc: is_user_score_full_combo(item.score, acc),
+            is_fc: item.is_full_combo.unwrap_or(false) || is_user_score_full_combo(item.score, acc),
         });
     }
 
     // Custom requests contain three dedicated AP slots and 33 independent main slots.
     if custom {
-        return Ok(build_custom_output(records));
+        return Ok(build_custom_output(records, save_fc_candidates));
     }
 
     // 非自定义请求保持原有用户自报 BestN 行为。
@@ -136,10 +144,14 @@ pub(super) fn build_user_bn_compute_output(
         ap_top_3_avg,
         best_27_avg,
         ap_top_3_scores,
+        save_fc_candidates: HashSet::new(),
     })
 }
 
-fn build_custom_output(mut records: Vec<RenderRecord>) -> UserBnComputeOutput {
+fn build_custom_output(
+    mut records: Vec<RenderRecord>,
+    save_fc_candidates: HashSet<(String, String)>,
+) -> UserBnComputeOutput {
     let mut main_records = records.split_off(3);
     sort_render_records_by_rks_desc(&mut records);
     sort_render_records_by_rks_desc(&mut main_records);
@@ -163,6 +175,29 @@ fn build_custom_output(mut records: Vec<RenderRecord>) -> UserBnComputeOutput {
         best_27_avg: Some(best_sum / 27.0),
         ap_top_3_scores: records,
         records: main_records,
+        save_fc_candidates,
+    }
+}
+
+pub(super) fn restore_custom_fc_from_save(
+    records: &mut [RenderRecord],
+    candidates: &HashSet<(String, String)>,
+    save: &HashMap<String, Vec<DifficultyRecord>>,
+) {
+    if candidates.is_empty() {
+        return;
+    }
+    for record in records {
+        if record.is_fc || !candidates.contains(&(record.song_id.clone(), record.difficulty.clone())) {
+            continue;
+        }
+        record.is_fc = save.get(&record.song_id).is_some_and(|entries| {
+            entries.iter().any(|saved| {
+                saved.is_full_combo && saved.difficulty.to_string() == record.difficulty
+                    && record.score == Some(f64::from(saved.score))
+                    && record.acc as f32 == saved.accuracy
+            })
+        });
     }
 }
 
@@ -223,6 +258,7 @@ mod tests {
                 difficulty: "IN".to_string(),
                 acc,
                 score,
+                is_full_combo: None,
             })
             .collect()
     }
@@ -292,8 +328,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn b30_accepts_ap_in_best_but_rejects_duplicates_inside_each_group() {
+    fn test_catalog() -> Arc<SongCatalog> {
         let mut catalog = SongCatalog::default();
         for i in 0..36 {
             let id = format!("song-{i}");
@@ -304,11 +339,47 @@ mod tests {
                 },
             }));
         }
-        let catalog = Arc::new(catalog);
+        Arc::new(catalog)
+    }
+
+    #[test]
+    fn custom_b30_preserves_explicit_fc_and_restores_only_matching_legacy_scores() {
+        use crate::features::save::models::Difficulty;
+
+        let mut values = valid_b30();
+        for item in &mut values[3..7] {
+            item.score = Some(997_738);
+        }
+        values[3].is_full_combo = serde_json::from_value::<UserScoreItem>(serde_json::json!({
+            "song": "song-3", "difficulty": "IN", "acc": 99.0, "score": 997738, "isFullCombo": true
+        })).unwrap().is_full_combo;
+        values[5].is_full_combo = Some(false);
+        let mut result = build_user_bn_compute_output(values, test_catalog(), true, UserRanking::B30, true).unwrap();
+        let saved = DifficultyRecord {
+            difficulty: Difficulty::IN, score: 997_738, accuracy: 99.0, is_full_combo: true,
+            chart_constant: None, push_acc: None, push_acc_hint: None,
+        };
+        let save = HashMap::from([
+            ("song-4".to_string(), vec![saved.clone()]),
+            ("song-5".to_string(), vec![saved.clone()]),
+            ("song-6".to_string(), vec![DifficultyRecord { score: 997_737, ..saved }]),
+        ]);
+        restore_custom_fc_from_save(&mut result.records, &result.save_fc_candidates, &save);
+        let has_fc = |id: &str| result.records.iter().find(|record| record.song_id == id).unwrap().is_fc;
+        assert!(has_fc("song-3"));
+        assert!(has_fc("song-4"));
+        assert!(!has_fc("song-5"));
+        assert!(!has_fc("song-6"));
+    }
+
+    #[test]
+    fn b30_accepts_ap_in_best_but_rejects_duplicates_inside_each_group() {
+        let catalog = test_catalog();
         let mut values = scores(36, Some(1_000_000), 100.0);
         for i in 0..3 { values[3 + i].song = values[i].song.clone(); }
         let copy = |items: &[UserScoreItem]| items.iter().map(|item| UserScoreItem {
             song: item.song.clone(), difficulty: item.difficulty.clone(), score: item.score, acc: item.acc,
+            is_full_combo: item.is_full_combo,
         }).collect();
         let result = build_user_bn_compute_output(copy(&values), catalog.clone(), true, UserRanking::B30, true).unwrap();
         assert!((result.exact_rks - 16.0).abs() < 1e-9);
@@ -327,7 +398,7 @@ mod tests {
             .map(|index| record(index, 20.0 - index as f64 / 10.0))
             .collect::<Vec<_>>();
         let expected = values[..30].iter().map(|record| record.rks).sum::<f64>() / 30.0;
-        let result = build_custom_output(values.clone());
+        let result = build_custom_output(values.clone(), HashSet::new());
         assert_eq!(result.ap_top_3_scores.len(), 3);
         assert_eq!(result.records.len(), 33);
         assert_eq!(result.ap_top_3_scores[0].song_id, "song-0");
@@ -338,6 +409,6 @@ mod tests {
         for record in &mut changed[30..] {
             record.rks = 0.0;
         }
-        assert!((build_custom_output(changed).exact_rks - expected).abs() < 1e-12);
+        assert!((build_custom_output(changed, HashSet::new()).exact_rks - expected).abs() < 1e-12);
     }
 }

@@ -54,8 +54,15 @@ fn encode_preview(raw: &[u8], profile: Profile) -> Result<Vec<u8>, String> {
         decoded.resize(width, height, FilterType::Triangle)
     } else { decoded };
     // High-quality WebP retains score text; do not discard the full-resolution source.
-    let rgba = scaled.to_rgba8();
-    Ok(webp::Encoder::from_rgba(rgba.as_raw(), rgba.width(), rgba.height()).encode(90.0).to_vec())
+    let encoder = match &scaled {
+        image::DynamicImage::ImageRgb8(rgb) => webp::Encoder::from_rgb(rgb, rgb.width(), rgb.height()),
+        image::DynamicImage::ImageRgba8(rgba) => webp::Encoder::from_rgba(rgba, rgba.width(), rgba.height()),
+        _ => {
+            let rgba = scaled.into_rgba8();
+            return Ok(webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height()).encode(90.0).to_vec());
+        }
+    };
+    Ok(encoder.encode(90.0).to_vec())
 }
 
 async fn preview(path: PathBuf, profile: Profile) -> Result<Preview, String> {
@@ -91,13 +98,63 @@ async fn preview(path: PathBuf, profile: Profile) -> Result<Preview, String> {
     }).await.map_err(|e| e.to_string())
 }
 
+// Plain GETs for frequently reused small public covers can reuse their
+// original bytes. Ranges, validators and HEAD stay with ServeDir.
+async fn original_cover(roots: &PreviewRoots, req: Request, next: Next) -> Response {
+    use axum::http::{HeaderMap, Method};
+    use std::time::SystemTime;
+
+    let path = req.uri().path();
+    if req.method() != Method::GET || req.uri().query().is_some()
+        || !path.starts_with("/_ill/")
+        || req.headers().keys().any(|h| h == header::RANGE || h.as_str().starts_with("if-")) {
+        return next.run(req).await;
+    }
+    let Some((folder @ ("ill" | "illLow" | "illBlur"), name)) =
+        path.strip_prefix("/_ill/").unwrap().split_once('/') else { return next.run(req).await };
+    let Ok(name) = percent_encoding::percent_decode_str(name).decode_utf8() else { return next.run(req).await };
+    if !safe_name(&name) { return next.run(req).await; }
+    let file = roots.illustrations.join(folder).join(name.as_ref());
+    let Ok(meta) = tokio::fs::metadata(&file).await else { return next.run(req).await };
+    const MAX_FILE: usize = 512 * 1024;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FILE as u64 { return next.run(req).await; }
+    let Ok(stamp) = meta.modified() else { return next.run(req).await };
+    type Key = (PathBuf, u64, SystemTime);
+    type Value = (HeaderMap, Bytes);
+    static CACHE: OnceLock<Cache<Key, Value>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Cache::builder().max_capacity(12 * 1024 * 1024)
+        .weigher(|_: &Key, (_, bytes): &Value| bytes.len() as u32 + 256)
+        .time_to_idle(Duration::from_secs(120)).build());
+    let key = (file, meta.len(), stamp);
+    if let Some((headers, bytes)) = cache.get(&key).await {
+        let mut response = Response::new(Body::from(bytes));
+        *response.headers_mut() = headers;
+        return response;
+    }
+    let response = next.run(req).await;
+    if response.status() != StatusCode::OK
+        || response.headers().get(header::CONTENT_LENGTH).and_then(|n| n.to_str().ok())
+            .and_then(|n| n.parse::<u64>().ok()) != Some(meta.len()) {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    match axum::body::to_bytes(body, MAX_FILE).await {
+        Ok(bytes) => {
+            cache.insert(key, (parts.headers.clone(), bytes.clone())).await;
+            Response::from_parts(parts, Body::from(bytes))
+        }
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, [(header::CACHE_CONTROL, "no-store")]).into_response(),
+    }
+}
+
 pub async fn middleware(State(roots): State<PreviewRoots>, req: Request, next: Next) -> Response {
     let requested = req.uri().query().is_some_and(|q| q.split('&').any(|p| p == "preview=1"));
+    if !requested { return original_cover(&roots, req, next).await; }
     let path = req.uri().path();
     let target = path.strip_prefix("/_ill/ill/").map(|n| (roots.illustrations.join("ill"), n, Profile::Artwork))
         .or_else(|| path.strip_prefix("/_ill/illLow/").map(|n| (roots.illustrations.join("illLow"), n, Profile::Thumbnail)))
         .or_else(|| path.strip_prefix("/suggestion-media/").map(|n| (roots.suggestions.clone(), n, Profile::Suggestion)));
-    if !requested || target.is_none() || !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD) { return next.run(req).await; }
+    if target.is_none() || !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD) { return next.run(req).await; }
     let head = *req.method() == axum::http::Method::HEAD;
     let (root, name, profile) = target.unwrap();
     let name = match percent_encoding::percent_decode_str(name).decode_utf8() { Ok(n) if safe_name(&n) => n.into_owned(), _ => return (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, "no-store")]).into_response() };
@@ -152,6 +209,44 @@ mod tests {
         assert_eq!(first, preview(path.clone(), Profile::Suggestion).await.unwrap());
         tokio::fs::remove_file(&path).await.unwrap();
         assert!(preview(path, Profile::Suggestion).await.is_err());
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn original_cache_preserves_ranges_validators_and_replacements() {
+        use tower::ServiceExt;
+        let dir = std::env::temp_dir().join(format!("cover-http-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(dir.join("illLow")).await.unwrap();
+        let path = dir.join("illLow/song.png");
+        let bytes = vec![73; 256 * 1024];
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        let bare = axum::Router::new().nest_service("/_ill/illLow", tower_http::services::ServeDir::new(dir.join("illLow")));
+        let app = bare.clone().layer(axum::middleware::from_fn_with_state(
+            PreviewRoots { illustrations: dir.clone(), suggestions: dir.clone() }, middleware));
+        let request = || Request::builder().uri("/_ill/illLow/song.png");
+        for router in [&bare, &app] {
+            let start = std::time::Instant::now();
+            for _ in 0..100 {
+                let reply = router.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(reply.status(), StatusCode::OK);
+                assert_eq!(axum::body::to_bytes(reply.into_body(), bytes.len()).await.unwrap(), bytes.as_slice());
+            }
+            eprintln!("100 local 256 KiB cover GETs in {:?}", start.elapsed());
+        }
+        let hit = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        let modified = &hit.headers()[header::LAST_MODIFIED];
+        let conditional = app.clone().oneshot(request().header(header::IF_MODIFIED_SINCE, modified)
+            .body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(conditional.status(), StatusCode::NOT_MODIFIED);
+        let range = app.clone().oneshot(request().header(header::RANGE, "bytes=5-12")
+            .body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(axum::body::to_bytes(range.into_body(), 8).await.unwrap().len(), 8);
+        tokio::fs::write(&path, b"replacement").await.unwrap();
+        let updated = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(axum::body::to_bytes(updated.into_body(), 20).await.unwrap(), &b"replacement"[..]);
+        tokio::fs::remove_file(&path).await.unwrap();
+        assert_eq!(app.oneshot(request().body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::NOT_FOUND);
         tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 

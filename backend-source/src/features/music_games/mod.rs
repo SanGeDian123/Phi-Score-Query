@@ -27,6 +27,8 @@ use std::{
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
+mod initials;
+
 const MAX_ROOMS: usize = 512;
 const MATCH_WAIT_MS: i64 = 300_000;
 const LETTER_MS: i64 = 600_000;
@@ -40,6 +42,11 @@ static ART_SOURCES: Lazy<moka::future::Cache<String, axum::body::Bytes>> = Lazy:
         .weigher(|_:&String,value:&axum::body::Bytes|value.len().min(u32::MAX as usize) as u32)
         .time_to_live(std::time::Duration::from_secs(600)).build()
 });
+static ART_CLUES: Lazy<moka::future::Cache<String, axum::body::Bytes>> = Lazy::new(|| {
+    moka::future::Cache::builder().max_capacity(16 * 1024 * 1024)
+        .weigher(|_: &String, value: &axum::body::Bytes| value.len().min(u32::MAX as usize) as u32)
+        .time_to_live(std::time::Duration::from_secs(60)).build()
+});
 
 #[derive(Clone)]
 struct Resources(PathBuf);
@@ -49,6 +56,7 @@ struct Puzzle {
     aliases: Vec<String>,
     artwork: Option<PathBuf>,
     solved_by: Option<String>,
+    initials: Vec<Option<char>>,
 }
 #[derive(Clone, Debug)]
 struct Player {
@@ -58,6 +66,7 @@ struct Player {
     score: u32,
     active: bool,
     last_action: i64,
+    supports_rematch: bool,
 }
 #[derive(Debug)]
 struct Room {
@@ -83,6 +92,10 @@ struct Room {
     ready: HashSet<String>,
     artwork_ready: HashSet<String>,
     final_result: Option<ResultRecord>,
+    scopes: Vec<String>,
+    rematch_enabled: bool,
+    match_number: u32,
+    result_id: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,10 +108,19 @@ struct Create {
     max_players: usize,
     #[serde(default)]
     wait_for_artwork: bool,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    rematch_enabled: bool,
 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct Join { #[serde(default)] wait_for_artwork: bool }
+struct Join {
+    #[serde(default)]
+    wait_for_artwork: bool,
+    #[serde(default)]
+    rematch_enabled: bool,
+}
 fn default_count() -> usize {
     10
 }
@@ -143,6 +165,7 @@ fn result_record(room: &Room, _time: i64) -> Option<ResultRecord> {
 }
 fn compute_result(room: &Room, time: i64) -> Option<ResultRecord> {
     if room.phase != "finished"
+        || (room.kind == "guess" && !room.scopes.is_empty())
         || !matches!(
             room.reason.as_deref(),
             Some("all_solved" | "all_revealed" | "correct" | "timeout")
@@ -179,7 +202,7 @@ fn compute_result(room: &Room, time: i64) -> Option<ResultRecord> {
         room.players.iter().find(|p| p.active && p.score == score)?
     };
     Some(ResultRecord {
-        id: room.id.clone(),
+        id: room.result_id.clone(),
         kind: room.kind.clone(),
         mode: room.mode.clone(),
         user: winner.id.clone(),
@@ -204,10 +227,16 @@ struct Action {
     #[serde(default)]
     text: String,
     slot: Option<usize>,
+    expected_round: Option<usize>,
+    expected_match: Option<u32>,
+    song_count: Option<usize>,
 }
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct PlayerView {
+    #[serde(skip)]
+    user_id: String,
+    sponsor_highlight: bool,
     seat: usize,
     nickname: String,
     avatar: Option<String>,
@@ -219,6 +248,9 @@ struct PlayerView {
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 struct PuzzleView {
+    #[serde(skip)]
+    solver_id: Option<String>,
+    solver_sponsor_highlight: bool,
     slot: usize,
     masked: String,
     solved: bool,
@@ -252,6 +284,9 @@ struct GameView {
     artwork_ready: bool,
     #[serde(skip_serializing_if="Option::is_none")]
     artwork_source: Option<ArtworkSource>,
+    scopes: Vec<String>,
+    rematch_enabled: bool,
+    match_number: u32,
 }
 
 #[derive(Serialize,Debug)]
@@ -262,6 +297,7 @@ pub fn router(config: &AppConfig) -> Router<AppState> {
     Router::new()
         .route("/games/music", post(create))
         .route("/games/music/leaderboard", get(leaderboard))
+        .route("/games/music/scopes", get(scopes))
         .route("/games/music/join/:code", post(join))
         .route("/games/music/:id", get(status))
         .route("/games/music/:id/action", post(action))
@@ -296,12 +332,26 @@ fn answer_matches(puzzle: &Puzzle, text: &str) -> bool {
     if key == title || key == answer_key(&puzzle.song.id) || aliases.contains(&key) { return true; }
     key.chars().count() >= 2 && (title.contains(&key) || aliases.iter().any(|s| s.contains(&key)))
 }
+fn reveal_key(ch: char) -> String {
+    let ch = if matches!(ch, 'Ａ'..='Ｚ' | 'ａ'..='ｚ') {
+        char::from_u32(ch as u32 - 0xfee0).unwrap_or(ch)
+    } else {
+        ch
+    };
+    ch.to_lowercase().collect()
+}
+
+fn open_character(puzzle: &Puzzle, index: usize, ch: char, opened: &HashSet<String>) -> bool {
+    ch.is_whitespace()
+        || opened.contains(&reveal_key(ch))
+        || puzzle.initials.get(index).copied().flatten().is_some_and(|initial| {
+            let mut buffer = [0; 4];
+            let key: &str = initial.encode_utf8(&mut buffer);
+            opened.contains(key)
+        })
+}
 fn fully_open(puzzle: &Puzzle, opened: &HashSet<String>) -> bool {
-    puzzle
-        .song
-        .name
-        .chars()
-        .all(|c| c.is_whitespace() || opened.contains(&c.to_lowercase().collect::<String>()))
+    puzzle.song.name.chars().enumerate().all(|(index, ch)| open_character(puzzle, index, ch, opened))
 }
 fn art_path(root: &std::path::Path, id: &str) -> Option<PathBuf> {
     if id.starts_with('.') || id.contains(['/', '\\', ':', '\0']) {
@@ -312,36 +362,80 @@ fn art_path(root: &std::path::Path, id: &str) -> Option<PathBuf> {
         .map(|ext| root.join("ill").join(format!("{id}.{ext}")))
         .find(|p| p.is_file())
 }
+
+static SONG_SCOPES: Lazy<HashMap<&str, &str>> = Lazy::new(|| {
+    include_str!("../../../resources/music_game_scopes.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('\t'))
+        .collect()
+});
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopeView {
+    id: &'static str,
+    is_main: bool,
+    song_count: usize,
+}
+
+async fn scopes(
+    State(state): State<AppState>,
+    Extension(b): Extension<BearerAuthState>,
+    Extension(root): Extension<Resources>,
+) -> Result<Json<Vec<ScopeView>>, AppError> {
+    user(&b)?;
+    let catalog = state.song_catalog.snapshot();
+    let mut names_by_scope: std::collections::BTreeMap<_, HashSet<_>> = Default::default();
+    for song in catalog.by_id.values().filter(|song| !song.name.trim().is_empty()) {
+        if let Some(&scope) = SONG_SCOPES.get(song.id.as_str()) {
+            if art_path(&root.0, &song.id).is_some() {
+                names_by_scope.entry(scope).or_default().insert(normalize(&song.name));
+            }
+        }
+    }
+    Ok(Json(names_by_scope.into_iter().map(|(id, names)| ScopeView {
+        id,
+        is_main: id == "Legacy" || id.starts_with("Chapter "),
+        song_count: names.len(),
+    }).collect()))
+}
+
 fn choose_puzzles(
     catalog: &SongCatalog,
     root: &std::path::Path,
     kind: &str,
     song_count: usize,
+    scopes: &[String],
 ) -> Result<Vec<Puzzle>, AppError> {
     let count = if kind == "letter" { song_count } else { 5 };
     let mut pool: Vec<_> = catalog
         .by_id
         .values()
         .filter(|s| !s.name.trim().is_empty())
-        .filter_map(|song| {
-            let art = art_path(root, &song.id);
-            if kind == "guess" && art.is_none() {
-                return None;
-            }
-            Some((song, art))
-        })
+        .filter(|song| scopes.is_empty() || SONG_SCOPES.get(song.id.as_str())
+            .is_some_and(|scope| scopes.iter().any(|selected| selected == scope)))
         .collect();
     pool.shuffle(&mut rand::thread_rng());
     // Avoid visually identical questions from duplicate title variants.
     let mut names = HashSet::new();
     let selected: Vec<_> = pool
         .into_iter()
-        .filter(|(s, _)| names.insert(normalize(&s.name)))
+        .filter_map(|song| {
+            // Sampling before file lookup has the same distribution over
+            // eligible songs. Stop touching the filesystem once the room is full.
+            let art = art_path(root, &song.id);
+            if (kind == "guess" && art.is_none()) || !names.insert(normalize(&song.name)) {
+                return None;
+            }
+            Some((song, art))
+        })
         .take(count)
         .map(|(s, art)| Puzzle {
             song: s.clone(),
             artwork: art,
             solved_by: None,
+            initials: if kind == "letter" { initials::initials(s) } else { Vec::new() },
             aliases: catalog
                 .by_nickname
                 .iter()
@@ -351,7 +445,9 @@ fn choose_puzzles(
         })
         .collect();
     if selected.len() < count {
-        return Err(AppError::Validation(if kind == "guess" {
+        return Err(AppError::Validation(if !scopes.is_empty() {
+            "选定范围内的可用曲绘不足 5 首，请增加章节或精选集".into()
+        } else if kind == "guess" {
             "可用曲绘不足 5 首，请检查服务器曲绘资源".into()
         } else {
             format!("可用曲目不足 {count} 首")
@@ -364,6 +460,9 @@ fn member<'a>(room: &'a Room, uid: &str) -> Result<&'a Player, AppError> {
         .iter()
         .find(|p| p.id == uid && p.active)
         .ok_or_else(|| AppError::Forbidden("你不在这个房间中".into()))
+}
+fn rematch_enabled(room: &Room) -> bool {
+    room.rematch_enabled && room.players.iter().filter(|p| p.active).all(|p| p.supports_rematch)
 }
 fn begin(room: &mut Room, time: i64) {
     if room.kind == "guess" {
@@ -456,6 +555,8 @@ fn view(room: &Room, uid: &str, time: i64, feedback: Option<String>) -> GameView
                     || (room.kind == "guess"
                         && (i + 1 < room.round || room.phase == "round_result"));
                 PuzzleView {
+                    solver_id: p.solved_by.clone(),
+                    solver_sponsor_highlight: false,
                     slot: i + 1,
                     solved: p.solved_by.is_some(),
                     answer: revealed.then(|| p.song.name.clone()),
@@ -467,10 +568,9 @@ fn view(room: &Room, uid: &str, time: i64, feedback: Option<String>) -> GameView
                         p.song
                             .name
                             .chars()
-                            .map(|c| {
-                                if c.is_whitespace()
-                                    || room.opened.contains(&c.to_lowercase().collect::<String>())
-                                {
+                            .enumerate()
+                            .map(|(index, c)| {
+                                if open_character(p, index, c, &room.opened) {
                                     c
                                 } else {
                                     '*'
@@ -498,12 +598,17 @@ fn view(room: &Room, uid: &str, time: i64, feedback: Option<String>) -> GameView
         room_code: room.code.clone(),
         max_players: room.max_players,
         song_count: room.puzzles.len(),
+        scopes: room.scopes.clone(),
+        rematch_enabled: rematch_enabled(room),
+        match_number: room.match_number,
         is_host: room.mode != "public" && room.host == uid,
         players: room
             .players
             .iter()
             .enumerate()
             .map(|(i, p)| PlayerView {
+                user_id: p.id.clone(),
+                sponsor_highlight: false,
                 seat: i + 1,
                 nickname: p.name.clone(),
                 avatar: p.avatar.clone(),
@@ -533,6 +638,21 @@ fn view(room: &Room, uid: &str, time: i64, feedback: Option<String>) -> GameView
             .any(|p| p.id != uid && room.ready.contains(&p.id)),
     }
 }
+async fn game_response(state: &AppState, mut value: GameView) -> Result<Json<GameView>, AppError> {
+    if let Some(storage) = &state.stats_storage {
+        let badges = crate::features::app_sponsors::public_sponsor_highlights(
+            &storage.pool, value.players.iter().map(|player| player.user_id.as_str()),
+        ).await.unwrap_or_default();
+        for player in &mut value.players {
+            player.sponsor_highlight = badges.contains(&player.user_id);
+        }
+        for puzzle in &mut value.puzzles {
+            puzzle.solver_sponsor_highlight = puzzle.solver_id.as_ref().is_some_and(|id| badges.contains(id));
+        }
+    }
+    Ok(Json(value))
+}
+
 fn sweep(rooms: &mut HashMap<String, Room>, time: i64) {
     for room in rooms.values_mut() {
         advance(room, time);
@@ -542,14 +662,14 @@ fn sweep(rooms: &mut HashMap<String, Room>, time: i64) {
 fn existing(rooms: &HashMap<String, Room>, uid: &str) -> Option<String> {
     rooms
         .values()
-        .find(|r| r.phase != "finished" && r.players.iter().any(|p| p.id == uid && p.active))
+        .find(|r| (r.phase != "finished" || rematch_enabled(r)) && member(r, uid).is_ok())
         .map(|r| r.id.clone())
 }
 async fn create(
     State(state): State<AppState>,
     Extension(b): Extension<BearerAuthState>,
     Extension(root): Extension<Resources>,
-    Json(req): Json<Create>,
+    Json(mut req): Json<Create>,
 ) -> Result<Json<GameView>, AppError> {
     let uid = user(&b)?;
 
@@ -563,6 +683,12 @@ async fn create(
             "选曲数量为 1–20 首，房间人数为 2–8 人".into(),
         ));
     }
+    if !req.scopes.is_empty() && (req.kind != "guess" || req.scopes.len() > 64
+        || req.scopes.iter().any(|selected| !SONG_SCOPES.values().any(|known| selected == known))) {
+        return Err(AppError::Validation("选曲范围无效".into()));
+    }
+    req.scopes.sort_unstable();
+    req.scopes.dedup();
     let (name, avatar) = crate::features::game_identity::resolve(&state, &b, uid).await;
     let time = now();
     let mut rooms = ROOMS.lock().await;
@@ -570,12 +696,9 @@ async fn create(
     if let Some(id) = existing(&rooms, uid) {
         let room = rooms.get_mut(&id).unwrap();
         advance(room, time);
-        return Ok(Json(view(
-            room,
-            uid,
-            time,
-            Some("已返回进行中的对局".into()),
-        )));
+        let result = view(room, uid, time, Some("已返回进行中的对局".into()));
+        drop(rooms);
+        return game_response(&state, result).await;
     }
     if req.mode == "public" {
         let waiting = rooms
@@ -583,6 +706,7 @@ async fn create(
             .filter(|r| {
                 r.mode == "public"
                     && r.kind == req.kind
+                    && r.scopes == req.scopes
                     && r.wait_for_artwork == (req.kind == "guess" && req.wait_for_artwork)
                     && r.phase == "waiting"
                     && r.players.len() == 1
@@ -599,9 +723,12 @@ async fn create(
                 score: 0,
                 active: true,
                 last_action: 0,
+                supports_rematch: false,
             });
             begin(room, time);
-            return Ok(Json(view(room, uid, time, None)));
+            let result = view(room, uid, time, None);
+            drop(rooms);
+            return game_response(&state, result).await;
         }
     }
     if rooms.len() >= MAX_ROOMS {
@@ -612,7 +739,7 @@ async fn create(
     } else {
         req.song_count
     };
-    let puzzles = choose_puzzles(&state.song_catalog.snapshot(), &root.0, &req.kind, count)?;
+    let puzzles = choose_puzzles(&state.song_catalog.snapshot(), &root.0, &req.kind, count, &req.scopes)?;
     let code = if req.mode == "room" {
         let mut code;
         loop {
@@ -625,8 +752,9 @@ async fn create(
     } else {
         None
     };
+    let id = Uuid::new_v4().to_string();
     let mut room = Room {
-        id: Uuid::new_v4().to_string(),
+        id: id.clone(),
         code,
         max_players: if req.mode == "room" {
             req.max_players
@@ -634,6 +762,7 @@ async fn create(
             2
         },
         wait_for_artwork: req.kind == "guess" && req.wait_for_artwork,
+        rematch_enabled: req.mode == "room" && req.rematch_enabled,
         kind: req.kind,
         phase: if req.mode == "room" {
             "lobby".into()
@@ -649,6 +778,7 @@ async fn create(
             score: 0,
             active: true,
             last_action: 0,
+            supports_rematch: req.rematch_enabled,
         }],
         puzzles,
         opened: HashSet::new(),
@@ -663,13 +793,17 @@ async fn create(
         ready: HashSet::new(),
         artwork_ready: HashSet::new(),
         final_result: None,
+        scopes: req.scopes,
+        match_number: 1,
+        result_id: id,
     };
     if room.mode == "single" {
         begin(&mut room, time);
     }
     let result = view(&room, uid, time, None);
     rooms.insert(room.id.clone(), room);
-    Ok(Json(result))
+    drop(rooms);
+    game_response(&state, result).await
 }
 async fn join(
     State(state): State<AppState>,
@@ -696,10 +830,18 @@ async fn join(
     }
     let room = rooms.get_mut(&id).unwrap();
     if member(room, uid).is_ok() {
-        return Ok(Json(view(room, uid, time, None)));
+        let result = view(room, uid, time, None);
+        drop(rooms);
+        return game_response(&state, result).await;
     }
     if room.wait_for_artwork && !req.wait_for_artwork { return Err(AppError::Conflict("该房间需要 Pre-0.9.8.1 v115 或以上客户端".into())); }
-    if room.phase != "lobby" || room.players.len() >= room.max_players {
+    if req.rematch_enabled && rematch_enabled(room) && room.phase == "finished"
+        && room.players.iter().filter(|p| p.active).count() < 2 {
+        room.players.retain(|p| p.active);
+    } else if room.phase != "lobby" {
+        return Err(AppError::Conflict("房间已开始或人数已满".into()));
+    }
+    if room.players.len() >= room.max_players {
         return Err(AppError::Conflict("房间已开始或人数已满".into()));
     }
     room.players.push(Player {
@@ -709,9 +851,12 @@ async fn join(
         score: 0,
         active: true,
         last_action: 0,
+        supports_rematch: req.rematch_enabled,
     });
     room.revision += 1;
-    Ok(Json(view(room, uid, time, None)))
+    let result = view(room, uid, time, None);
+    drop(rooms);
+    game_response(&state, result).await
 }
 async fn status(
     State(state): State<AppState>,
@@ -731,19 +876,32 @@ async fn status(
     let value = view(room, uid, time, None);
     drop(rooms);
     persist(&state, record).await?;
-    Ok(Json(value))
+    game_response(&state, value).await
 }
 fn apply(room: &mut Room, uid: &str, req: &Action, time: i64) -> Result<Option<String>, AppError> {
     member(room, uid)?;
     advance(room, time);
+    if req.action != "leave" && (req.expected_match.is_some_and(|number| number != room.match_number)
+        || (room.match_number > 1 && req.expected_match.is_none())) {
+        return Ok(Some("对局已更新".into()));
+    }
+    // A delayed answer/confirmation belongs to the round the player actually saw.
+    // Return the authoritative state without applying it to a newer round.
+    if room.kind == "guess" && matches!(req.action.as_str(), "answer" | "next" | "artwork_ready") {
+        if req.expected_round.is_some_and(|round| round != room.round) {
+            return Ok(Some("轮次已更新".into()));
+        }
+        if req.action == "answer" && matches!(room.phase.as_str(), "round_result" | "finished") {
+            return Ok(Some("本轮已结束".into()));
+        }
+    }
     let is_host = room.mode != "public" && room.host == uid;
     match req.action.as_str() {
         "artwork_ready" if room.kind == "guess" => {
             if req.slot != Some(room.round) { return Err(AppError::Conflict("曲绘轮次已更新".into())); }
-            if room.phase == "playing" { return Ok(None); }
+            if matches!(room.phase.as_str(), "playing" | "round_result" | "finished") { return Ok(None); }
             if room.phase != "loading" { return Err(AppError::Conflict("当前不在曲绘加载阶段".into())); }
-            room.artwork_ready.insert(uid.into());
-            room.revision += 1;
+            if room.artwork_ready.insert(uid.into()) { room.revision += 1; }
             if room.players.iter().filter(|p| p.active).all(|p| room.artwork_ready.contains(&p.id)) {
                 room.phase = "playing".into();
                 room.started = time;
@@ -772,7 +930,7 @@ fn apply(room: &mut Room, uid: &str, req: &Action, time: i64) -> Result<Option<S
             room.revision += 1;
             return Ok(None);
         }
-        "leave" if room.mode == "room" && room.phase != "finished" => {
+        "leave" if room.mode == "room" && (room.phase != "finished" || rematch_enabled(room)) => {
             room.revision += 1;
             room.players
                 .iter_mut()
@@ -784,7 +942,9 @@ fn apply(room: &mut Room, uid: &str, req: &Action, time: i64) -> Result<Option<S
                     room.host = p.id.clone();
                 }
             }
-            if room.players.iter().filter(|p| p.active).count() < 2 {
+            if room.phase == "finished" {
+                if !room.players.iter().any(|p| p.active) { room.expires = time; }
+            } else if room.players.iter().filter(|p| p.active).count() < 2 {
                 finish(room, "player_left", time);
             } else if room.phase == "loading" && room.players.iter().filter(|p| p.active).all(|p| room.artwork_ready.contains(&p.id)) {
                 room.phase = "playing".into();
@@ -896,15 +1056,15 @@ fn apply(room: &mut Room, uid: &str, req: &Action, time: i64) -> Result<Option<S
                 .puzzles
                 .iter()
                 .filter(|p| p.solved_by.is_none())
-                .flat_map(|p| p.song.name.chars())
-                .filter(|c| {
-                    !c.is_whitespace()
-                        && !room.opened.contains(&c.to_lowercase().collect::<String>())
+                .flat_map(|p| {
+                    p.song.name.chars().enumerate()
+                        .filter(|&(index, ch)| !open_character(p, index, ch, &room.opened))
+                        .map(|(_, ch)| ch)
                 })
                 .collect();
             candidates
                 .choose(&mut rand::thread_rng())
-                .map(|c| c.to_lowercase().collect::<String>())
+                .map(|&c| reveal_key(c))
                 .ok_or_else(|| AppError::Validation("没有可翻开的字符".into()))?
         } else {
             let text = req.text.trim();
@@ -913,7 +1073,7 @@ fn apply(room: &mut Room, uid: &str, req: &Action, time: i64) -> Result<Option<S
                     "请输入一个字母、数字、汉字或符号".into(),
                 ));
             }
-            text.to_lowercase()
+            reveal_key(text.chars().next().unwrap())
         };
         if !room.opened.insert(symbol.clone()) {
             return Err(AppError::Conflict("这个字符已经翻开".into()));
@@ -935,9 +1095,14 @@ async fn action(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Extension(b): Extension<BearerAuthState>,
+    Extension(root): Extension<Resources>,
     Json(req): Json<Action>,
 ) -> Result<Json<GameView>, AppError> {
     let uid = user(&b)?;
+    if req.action == "rematch" {
+        let value = rematch(&state, &root, &id, uid, &req).await?;
+        return game_response(&state, value).await;
+    }
     let time = now();
     let mut rooms = ROOMS.lock().await;
     sweep(&mut rooms, time);
@@ -949,7 +1114,61 @@ async fn action(
     let value = view(room, uid, time, feedback);
     drop(rooms);
     persist(&state, record).await?;
-    Ok(Json(value))
+    game_response(&state, value).await
+}
+
+fn can_rematch(room: &Room, uid: &str) -> Result<(), AppError> {
+    member(room, uid)?;
+    if !rematch_enabled(room) || room.host != uid || room.phase != "finished" {
+        return Err(AppError::Forbidden("只有房主可以在结算后开始下一局".into()));
+    }
+    if room.players.iter().filter(|p| p.active).count() < 2 {
+        return Err(AppError::Validation("至少需要 2 位玩家".into()));
+    }
+    Ok(())
+}
+
+async fn rematch(state: &AppState, root: &Resources, id: &str, uid: &str, req: &Action) -> Result<GameView, AppError> {
+    let expected_match = req.expected_match.ok_or_else(|| AppError::Validation("缺少对局编号".into()))?;
+    let (kind, count, scopes, result) = {
+        let time = now();
+        let mut rooms = ROOMS.lock().await;
+        sweep(&mut rooms, time);
+        let room = rooms.get(id).ok_or_else(|| AppError::Validation("对局不存在或已过期".into()))?;
+        member(room, uid)?;
+        if expected_match != room.match_number {
+            return Ok(view(room, uid, time, Some("对局已更新".into())));
+        }
+        can_rematch(room, uid)?;
+        let count = req.song_count.unwrap_or(room.puzzles.len());
+        if !(1..=20).contains(&count) {
+            return Err(AppError::Validation("选曲数量为 1–20 首".into()));
+        }
+        (room.kind.clone(), count, room.scopes.clone(), result_record(room, time))
+    };
+    persist(state, result).await?;
+    let puzzles = choose_puzzles(&state.song_catalog.snapshot(), &root.0, &kind, count, &scopes)?;
+    let time = now();
+    let mut rooms = ROOMS.lock().await;
+    sweep(&mut rooms, time);
+    let room = rooms.get_mut(id).ok_or_else(|| AppError::Validation("对局不存在或已过期".into()))?;
+    member(room, uid)?;
+    if expected_match != room.match_number {
+        return Ok(view(room, uid, time, Some("对局已更新".into())));
+    }
+    can_rematch(room, uid)?;
+    room.puzzles = puzzles;
+    room.players.retain(|p| p.active);
+    for player in &mut room.players {
+        player.score = 0;
+        player.last_action = 0;
+    }
+    room.opened.clear();
+    room.round = 1;
+    room.match_number += 1;
+    room.result_id = Uuid::new_v4().to_string();
+    begin(room, time);
+    Ok(view(room, uid, time, None))
 }
 fn decode_art_source(path: &std::path::Path) -> Result<image::DynamicImage, AppError> {
     let file =
@@ -967,12 +1186,33 @@ fn decode_art_source(path: &std::path::Path) -> Result<image::DynamicImage, AppE
         .map(|image| image.resize(960, 540, image::imageops::FilterType::Triangle))
         .map_err(|_| AppError::Validation("无法读取曲绘".into()))
 }
+/// Different clue stages and the JPEG prewarm share the same lossless
+/// resized source. Check the file version on each new output-cache miss.
+fn shared_art_source(path: &std::path::Path) -> Result<Arc<image::DynamicImage>, AppError> {
+    type Key = (PathBuf, u64, std::time::SystemTime);
+    static CACHE: Lazy<moka::sync::Cache<Key, Arc<image::DynamicImage>>> = Lazy::new(|| {
+        moka::sync::Cache::builder()
+            .max_capacity(12 * 1024 * 1024)
+            .weigher(|_: &Key, value: &Arc<image::DynamicImage>| value.as_bytes().len() as u32)
+            .time_to_idle(std::time::Duration::from_secs(90))
+            .build()
+    });
+    let meta = std::fs::metadata(path).map_err(|_| AppError::Validation("曲绘资源不可用".into()))?;
+    let Ok(modified) = meta.modified() else { return decode_art_source(path).map(Arc::new) };
+    CACHE.try_get_with((path.to_owned(), meta.len(), modified), || decode_art_source(path).map(Arc::new))
+        .map_err(|error| match error.as_ref() {
+            AppError::Validation(message) => AppError::Validation(message.clone()),
+            _ => AppError::Internal(error.to_string()),
+        })
+}
+
 fn render_art(
     path: &std::path::Path, stage: usize, crop: (f32, f32), reveal: bool,
 ) -> Result<Vec<u8>, AppError> {
-    let original = decode_art_source(path)?;
+    let original = shared_art_source(path)?;
+    let clue;
     let image = if reveal {
-        original
+        original.as_ref()
     } else {
         let ratio = (0.14 + stage as f32 * 0.065).min(0.92);
         let w = (original.width() as f32 * ratio).max(1.0) as u32;
@@ -984,11 +1224,12 @@ fn render_art(
             405,
             image::imageops::FilterType::Triangle,
         );
-        if stage < 4 {
+        clue = if stage < 4 {
             cropped.blur((4 - stage) as f32 * 1.3)
         } else {
             cropped
-        }
+        };
+        &clue
     };
     let mut bytes = Cursor::new(Vec::new());
     image
@@ -1000,25 +1241,55 @@ fn artwork_cache_key(path: &std::path::Path) -> String { format!("guess-jpeg-v1:
 async fn prepared_artwork(path: PathBuf) -> Result<axum::body::Bytes, AppError> {
     ART_SOURCES.try_get_with(artwork_cache_key(&path), async move {
         let permit = tokio::time::timeout(std::time::Duration::from_secs(4), ART_WORKERS.clone().acquire_owned()).await
-            .map_err(|_| AppError::Conflict("曲绘准备繁忙，请重试".into()))?
+            .map_err(|_| AppError::RenderBusy("曲绘准备繁忙，请重试".into()))?
             .map_err(|e| AppError::Internal(e.to_string()))?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let image = decode_art_source(&path)?.to_rgb8();
+            let image = shared_art_source(&path)?;
+            let rgb = image.as_rgb8();
+            let converted;
+            let rgb = match rgb { Some(rgb) => rgb, None => { converted = image.to_rgb8(); &converted } };
             let mut bytes = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 88).encode_image(&image)
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 88).encode_image(rgb)
                 .map_err(|e| AppError::Internal(e.to_string()))?;
             Ok::<_, AppError>(axum::body::Bytes::from(bytes))
         }).await.map_err(|e| AppError::Internal(e.to_string()))?
-    }).await.map_err(|e| AppError::Internal(e.to_string()))
+    }).await.map_err(shared_artwork_error)
+}
+fn shared_artwork_error(error: Arc<AppError>) -> AppError {
+    match error.as_ref() {
+        AppError::RenderBusy(message) => AppError::RenderBusy(message.clone()),
+        _ => AppError::Internal(error.to_string()),
+    }
 }
 fn prewarm_artwork(path: Option<PathBuf>) {
     if let (Some(path), Ok(runtime)) = (path, tokio::runtime::Handle::try_current()) {
         runtime.spawn(async move { let _ = prepared_artwork(path).await; });
     }
 }
-#[derive(Default,Deserialize)]
-struct ArtworkQuery { source:Option<String>, round:Option<usize> }
+async fn prepared_clue(path: PathBuf, stage: usize, crop: (f32, f32), reveal: bool) -> Result<axum::body::Bytes, AppError> {
+    let key = if reveal {
+        format!("guess-png-v1:{}:answer", path.display())
+    } else {
+        format!("guess-png-v1:{}:{stage}:{}:{}", path.display(), crop.0.to_bits(), crop.1.to_bits())
+    };
+    ART_CLUES.try_get_with(key, async move {
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(4), ART_WORKERS.clone().acquire_owned()).await
+            .map_err(|_| AppError::RenderBusy("曲绘加载繁忙，请重试".into()))?
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            render_art(&path, stage, crop, reveal).map(axum::body::Bytes::from)
+        }).await.map_err(|e| AppError::Internal(e.to_string()))?
+    }).await.map_err(shared_artwork_error)
+}
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArtworkQuery {
+    source: Option<String>,
+    round: Option<usize>,
+    expected_match: Option<u32>,
+}
 
 async fn artwork(
     Path(id): Path<String>,
@@ -1040,6 +1311,9 @@ async fn artwork(
         }
         member(room, uid)?;
         advance(room, now());
+        if query.expected_match.is_some_and(|number| number != room.match_number) {
+            return Err(AppError::Conflict("对局已更新，请刷新对局".into()));
+        }
         if room.kind != "guess"
             || room.phase == "waiting"
             || room.phase == "lobby"
@@ -1065,16 +1339,7 @@ async fn artwork(
         let bytes=prepared_artwork(path).await?;
         return Ok(([(header::CONTENT_TYPE,"image/jpeg"),(header::CACHE_CONTROL,"private, no-store")],bytes));
     }
-    let permit = ART_WORKERS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| AppError::Conflict("曲绘加载繁忙，请重试".into()))?;
-    let bytes = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        render_art(&path, stage, crop, reveal)
-    })
-    .await
-    .map_err(|e| AppError::Internal(e.to_string()))??;
+    let bytes = prepared_clue(path, stage, crop, reveal).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "image/png"),

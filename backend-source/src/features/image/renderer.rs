@@ -12,12 +12,6 @@ mod background_layer;
 mod bn;
 mod bn_analysis;
 pub(crate) use bn::generate_svg_string_with_avg_acc;
-
-#[derive(Clone, Copy)]
-pub(crate) struct AvgAcc {
-    pub(crate) acc: f64,
-    pub(crate) stronger_band: bool,
-}
 mod bn_background;
 mod bn_card;
 mod bn_card_acc;
@@ -34,6 +28,7 @@ mod bn_theme;
 mod leaderboard;
 mod math;
 mod phi_plugin;
+pub(crate) use phi_plugin::AvgAcc;
 pub(crate) use phi_plugin::comprehensive::generate_comprehensive_svg;
 mod phi_plugin_legacy;
 mod raster_jpeg;
@@ -179,7 +174,7 @@ pub fn generate_svg_string<S>(
 where
     S: std::hash::BuildHasher,
 {
-    bn::generate_svg_string_with_avg_acc(
+    generate_svg_string_with_avg_acc(
         scores,
         stats,
         push_acc_map,
@@ -187,6 +182,7 @@ where
         embed_images,
         public_illustration_base_url,
         template_id,
+        &[],
         &[],
         false,
     )

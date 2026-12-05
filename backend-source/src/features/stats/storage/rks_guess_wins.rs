@@ -30,7 +30,7 @@ impl StatsStorage {
             "SELECT w.user_hash,COUNT(*) wins,SUM(w.mode='single') single_wins,SUM(w.mode='public') public_wins,
              MAX(w.finished_at) reached_at,
              CASE WHEN p.is_public=1 THEN COALESCE(NULLIF(p.nickname,''),NULLIF(p.alias,''),'Phigros Player')
-             ELSE '匿名玩家' END nickname
+             ELSE '匿名玩家' END nickname, COALESCE(p.is_public=1 AND p.is_sponsor=1 AND p.show_gold_nickname=1,0) AS sponsor_highlight
              FROM rks_guess_wins w LEFT JOIN user_profile p ON p.user_hash=w.user_hash
              LEFT JOIN leaderboard_rks l ON l.user_hash=w.user_hash
              WHERE COALESCE(l.is_hidden,0)=0
@@ -47,6 +47,7 @@ impl StatsStorage {
         tx.commit().await.map_err(error)?;
         let items: Vec<_> = rows.iter().enumerate().map(|(index, row)| serde_json::json!({
             "rank": index + 1, "nickname": row.get::<String,_>("nickname"),
+            "sponsorHighlight": row.get::<bool,_>("sponsor_highlight"),
             "totalWins": row.get::<i64,_>("wins"), "singleWins": row.get::<i64,_>("single_wins"),
             "publicWins": row.get::<i64,_>("public_wins"), "isMe": row.get::<String,_>("user_hash") == user,
         })).collect();

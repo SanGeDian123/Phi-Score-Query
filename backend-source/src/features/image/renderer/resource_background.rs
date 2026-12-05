@@ -35,13 +35,15 @@ pub(super) fn get_background_image(path: &Path) -> Option<String> {
     }
 
     // 缓存未命中：在锁外做磁盘 IO 与编码，避免长尾延迟放大。
-    let data = fs::read(path).ok()?;
-    let file_size = data.len();
-
-    // 大图片直接返回文件路径（避免内存膨胀与 base64 成本）。
-    if file_size > 256 * 1024 {
+    // Large assets are linked by path. Check their size before reading bytes.
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > 256 * 1024 {
         return Some(path.to_string_lossy().into_owned());
     }
+    use std::io::Read;
+    let mut data = Vec::with_capacity(len as usize);
+    file.read_to_end(&mut data).ok()?;
 
     let mime_type = super::resource_image::LocalImageKind::from_path(path)
         .map_or("image/jpeg", |kind| kind.mime_type());

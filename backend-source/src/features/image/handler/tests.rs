@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 fn supports_svg_format_code_and_content_type() {
     let q = ImageQueryOpts {
         time_rewind: false,
+        time_rewind_revision: None,
         format: Some("svg".to_string()),
         template: None,
         width: None,
@@ -30,6 +31,7 @@ fn output_cache_spec_normalizes_webp_cache_dimensions() {
 
     let q = ImageQueryOpts {
         time_rewind: false,
+        time_rewind_revision: None,
         format: Some("webp".to_string()),
         template: Some("custom".to_string()),
         width: Some(720),
@@ -71,6 +73,7 @@ fn output_cache_spec_forces_svg_cache_dimensions() {
 
     let q = ImageQueryOpts {
         time_rewind: false,
+        time_rewind_revision: None,
         format: Some("svg".to_string()),
         template: None,
         width: Some(720),
@@ -739,6 +742,7 @@ async fn user_bn_rejects_scores_over_limit() {
             difficulty: "IN".into(),
             acc: 99.0,
             score: None,
+            is_full_combo: None,
         });
     }
 

@@ -44,6 +44,8 @@ async function proxy(request: Request, context: Context): Promise<Response> {
     isImage = true;
   } else if (path.length === 1 && path[0] === 'restriction' && request.method === 'POST') {
     upstreamPath = '/api/v2/admin/users/management/restriction';
+  } else if (path.length === 1 && path[0] === 'sponsor' && request.method === 'POST') {
+    upstreamPath = '/api/v2/admin/users/management/sponsor';
   } else if (path.length === 2 && path[0] === 'appeals' && uuidPattern.test(path[1]) && request.method === 'POST') {
     upstreamPath = `/api/v2/admin/users/management/appeals/${path[1]}`;
   } else {
@@ -57,6 +59,10 @@ async function proxy(request: Request, context: Context): Promise<Response> {
       if (path[0] === 'restriction') {
         if (typeof data.userHash !== 'string' || !['public_hidden', 'account_suspended'].includes(String(data.restrictionType)) || typeof data.active !== 'boolean' || (data.reason !== undefined && typeof data.reason !== 'string') || (data.durationMinutes !== undefined && data.durationMinutes !== null && !Number.isSafeInteger(data.durationMinutes))) {
           return jsonNoStore({ error: '请检查用户限制参数' }, { status: 422 });
+        }
+      } else if (path[0] === 'sponsor') {
+        if (typeof data.userHash !== 'string' || typeof data.isSponsor !== 'boolean') {
+          return jsonNoStore({ error: '请检查赞助者设置' }, { status: 422 });
         }
       } else if (!['reviewing', 'accepted', 'rejected'].includes(String(data.status)) || (data.reply !== undefined && typeof data.reply !== 'string')) {
         return jsonNoStore({ error: '请检查申诉处理内容' }, { status: 422 });

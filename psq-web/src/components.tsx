@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Download, LoaderCircle, RefreshCw, Share2, UserRound, X, Image as ImageIcon } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, Download, LoaderCircle, RefreshCw, Share2, UserRound, X, Image as ImageIcon } from 'lucide-react';
 import { artwork, avatarUrl } from './api';
 import { fmt, grade, scoreText, type Score } from './core';
 import { usePSQ } from './state';
@@ -81,6 +81,35 @@ export function Tabs({ values, value, onChange }: { values: string[]; value: str
   }, [value, choices]);
   return <div ref={ref} className="tabs" role="tablist"><span ref={indicator} className="tabs-indicator" aria-hidden="true" />{values.map(v => <button key={v} role="tab" aria-selected={value === v} className={value === v ? 'selected' : ''} onClick={() => onChange(v)}>{v}</button>)}</div>;
 }
+export function StyleSetting({ label, value, choices, onChange, disabled = false }: {
+  label: string;
+  value: string;
+  choices: [string, string][];
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const optionsId = useId();
+  const selectedLabel = choices.find(([key]) => key === value)?.[1] ?? '选择样式';
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return <div className="style-setting">
+    <div className="compact-setting">
+      <strong>{label}</strong>
+      <button ref={trigger} type="button" className="text-button" disabled={disabled}
+        aria-label={label + ' ' + selectedLabel} aria-expanded={expanded} aria-controls={expanded ? optionsId : undefined}
+        onClick={() => setExpanded(open => !open)}>
+        {selectedLabel}<Chevron size={18} aria-hidden="true" />
+      </button>
+    </div>
+    {expanded && <div className="style-choices" id={optionsId} role="group" aria-label={label}>
+      {choices.map(([key, text]) => <button key={key} type="button" disabled={disabled} aria-pressed={value === key}
+        className={value === key ? 'selected' : ''} onClick={() => { onChange(key); setExpanded(false); trigger.current?.focus(); }}>
+        <span>{text}</span>{value === key && <CheckCircle2 size={18} aria-hidden="true" />}
+      </button>)}
+    </div>}
+  </div>;
+}
 export function DragScroll({ label, children }: { label: string; children: ReactNode }) {
   const drag = useRef<{ x: number; scroll: number; moved: boolean } | null>(null), ignoreClick = useRef(false);
   return <div className="chip-scroll drag-scroll" aria-label={label} onPointerDown={event => {
@@ -102,8 +131,8 @@ export function DragScroll({ label, children }: { label: string; children: React
 export function NumberField({ label, value, onChange, placeholder, min, max, integer }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; min?: number; max?: number; integer?: boolean }) {
   return <label className="field"><span>{label}</span><input inputMode={integer ? 'numeric' : 'decimal'} type="number" step={integer ? 1 : 'any'} min={min} max={max} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} /></label>;
 }
-export function Switch({ label, detail, checked, onChange }: { label: string; detail?: string; checked: boolean; onChange: (value: boolean) => void }) {
-  return <label className="switch-row"><span><strong>{label}</strong>{detail && <small>{detail}</small>}</span><input type="checkbox" role="switch" aria-label={label} checked={checked} onChange={e => onChange(e.target.checked)} /><span className="switch-track" aria-hidden="true" /></label>;
+export function Switch({ label, detail, checked, onChange, disabled = false }: { label: string; detail?: string; checked: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
+  return <label className="switch-row"><span><strong>{label}</strong>{detail && <small>{detail}</small>}</span><input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span className="switch-track" aria-hidden="true" /></label>;
 }
 export function useBlobUrl(blob?: Blob | null) {
   const [current, setCurrent] = useState<{ blob: Blob; url: string } | null>(null);

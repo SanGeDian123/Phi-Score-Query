@@ -99,7 +99,7 @@ internal class AnalysisImageRenderer(context: Context) {
     }
 
     internal suspend fun renderPrepared(input: AnalysisImageInput, assets: AnalysisImageAssets, target: File, progress: (Float) -> Unit = {}) = withContext(Dispatchers.IO) {
-        val background = input.analysis.axes.firstNotNullOfOrNull {it.allCharts.firstOrNull()?.songId}?.let {assets.cover(it)}?.let { art ->
+        val background = input.analysis.imageCharts.firstOrNull()?.songId?.let {assets.cover(it)}?.let { art ->
             val small = Bitmap.createScaledBitmap(art,320,180,true)
             try { smoothArtworkBlur(small,12) } finally { if (small !== art) small.recycle() }
         }
@@ -179,8 +179,8 @@ private class AnalysisDocument(
         analysis.axes.forEachIndexed { i,axis ->
             val y=sections[i]
             if(bottom>=y-16f && top<=y+48f) sectionHeader(canvas,axis,y)
-            if(axis.allCharts.isEmpty() && bottom>y+60 && top<y+125) text(canvas,"暂无有效谱面标签",65f,y+100f,21f,tint=Color.LTGRAY)
-            axis.allCharts.take(3).forEachIndexed { j,chart ->
+            if(axis.representatives.isEmpty() && bottom>y+60 && top<y+125) text(canvas,"暂无代表谱面",65f,y+100f,21f,tint=Color.LTGRAY)
+            axis.representatives.forEachIndexed { j,chart ->
                 val cardY=y+55f
                 val cardX=35f+j*395f
                 if(bottom>=cardY-16f && top<=cardY+116f) card(canvas,chart,j,cardX,cardY)
@@ -262,15 +262,17 @@ private class AnalysisDocument(
         text(canvas,analysis.tagPanelTitle(strong),edge,y,21f,align,tint)
         path(canvas,listOf(x to y+15f,x+202f to y+15f),Color.argb(75,255,255,255),1f)
         val tags=analysis.imageTags(strong)
+        val ranked = analysis.hasTagRankings
         if(tags.isEmpty())text(canvas,analysis.tagEmptyMessage(),edge,y+65f,16f,align,Color.LTGRAY,maxWidth=202f)
         tags.forEachIndexed {i,tag->
             val baseline=y+64f+i*75f
             text(canvas,"0${i+1}",edge,baseline,13f,align,Color.LTGRAY)
             text(canvas,tag.name,label,baseline,20f,align,white,maxWidth=174f)
-            text(canvas,"%.2f".format(Locale.ROOT,tag.score),label,baseline+25f,18f,align,tint)
-            if(tag.preliminary) text(canvas,if(strong)"初步" else "待验证",label,baseline+44f,12f,align,Color.LTGRAY)
+            val value = if (ranked) "%+.2f RKS".format(Locale.ROOT, tag.rankingScore)
+                else "%.2f RKS".format(Locale.ROOT, tag.score)
+            text(canvas,value,label,baseline+25f,18f,align,tint)
+            if(tag.preliminary) text(canvas,"证据不足",label,baseline+44f,12f,align,Color.LTGRAY)
         }
-        if(analysis.tagStatus=="close")text(canvas,"表现接近",edge,y+302f,14f,align,Color.LTGRAY)
     }
     private fun sectionHeader(canvas: Canvas, axis: AbilityAxis, y: Float) {
         val end=49f+(axis.name.length*24f+54f).coerceAtLeast(107f)+94f

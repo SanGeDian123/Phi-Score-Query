@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Row
@@ -61,6 +62,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.derivedStateOf
@@ -76,6 +78,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -89,12 +92,16 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -120,6 +127,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,11 +153,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.plcliangpicup.phigrosscore.BuildConfig
@@ -190,7 +200,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-private enum class MoreFeature { ANALYSIS, CHECKIN, RKS, ACHIEVEMENT, CUSTOM, SUGGESTION, RKS_GUESS, LETTER, GUESS_ART }
+private const val SHOW_BAN_PICK_ENTRY = false
+
+private enum class MoreFeature { ANALYSIS, CHECKIN, RKS, ACHIEVEMENT, CUSTOM, SUGGESTION, RKS_GUESS, LETTER, GUESS_ART, BAN_PICK }
 private enum class CalculatorMode(val label: String, val preferenceValue: String) {
     THREE_VALUE("知二推一", "three_value"),
     GROWTH("提升估算", "growth"),
@@ -244,6 +256,7 @@ internal fun MoreFeaturesPage(
     onClearCustomRanking: () -> Unit,
     onCheckin: (String, Boolean) -> Unit,
     onCheckinRanks: () -> Unit,
+    onCheckinTimeRanks: () -> Unit = {},
     onStartRksGuess: (String) -> Unit,
     onRefreshRksGuess: () -> Unit,
     onSubmitRksGuessAnswer: (Double) -> Unit,
@@ -254,7 +267,15 @@ internal fun MoreFeaturesPage(
     var selected by rememberSaveable { mutableStateOf<MoreFeature?>(null) }
     val featureStates = rememberSaveableStateHolder()
     val gameNavigation = LocalGameNavigation.current
-    SideEffect { gameNavigation?.screen = when (selected) { MoreFeature.RKS_GUESS -> "rks"; MoreFeature.LETTER, MoreFeature.GUESS_ART -> "music"; else -> null } }
+    val musicUi = LocalMusicGames.current?.state?.collectAsState()
+    val musicSelected by remember { derivedStateOf { selected == MoreFeature.LETTER || selected == MoreFeature.GUESS_ART } }
+    SideEffect {
+        gameNavigation?.screen = when (selected) {
+            MoreFeature.RKS_GUESS -> "rks"
+            MoreFeature.LETTER, MoreFeature.GUESS_ART -> "music"
+            else -> null
+        }
+    }
     DisposableEffect(gameNavigation) { onDispose { gameNavigation?.screen = null } }
     val context = LocalContext.current
     val hasSuggestionUnread by SuggestionNotificationManager.observeInAppUnread(context).collectAsState()
@@ -273,7 +294,10 @@ internal fun MoreFeaturesPage(
     }
     var achievementSelectedEntry by remember { mutableStateOf<ConstantTableEntry?>(null) }
     LaunchedEffect(state.suggestionOpenRequestId) {
-        if (state.suggestionOpenRequestId != 0L) selected = MoreFeature.SUGGESTION
+        if (state.suggestionOpenRequestId != 0L) {
+            snapshotFlow { musicSelected && (musicUi?.value?.game != null || musicUi?.value?.busy == true) }.first { !it }
+            selected = MoreFeature.SUGGESTION
+        }
     }
     LaunchedEffect(state.unknownTrackIds) {
         val selectedId = achievementSelectedEntry?.song?.id
@@ -281,7 +305,10 @@ internal fun MoreFeaturesPage(
             achievementSelectedEntry = null
         }
     }
-    BackHandler(enabled = selected != null) {
+    BackHandler(
+        enabled = selected != null && !musicSelected &&
+            (SHOW_BAN_PICK_ENTRY || selected != MoreFeature.BAN_PICK),
+    ) {
         if (selected == MoreFeature.ACHIEVEMENT && achievementSelectedEntry != null) {
             achievementSelectedEntry = null
         } else {
@@ -292,8 +319,16 @@ internal fun MoreFeaturesPage(
             selected = null
         }
     }
+    if (SHOW_BAN_PICK_ENTRY && selected == MoreFeature.BAN_PICK) {
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text("Ban & Pick") },
+            text = { Text("暂未开放") },
+            confirmButton = { TextButton(onClick = { selected = null }) { Text("知道了") } },
+        )
+    }
     AnimatedContent(
-        targetState = selected,
+        targetState = selected.takeUnless { it == MoreFeature.BAN_PICK },
         transitionSpec = {
             if (targetState != null) {
                 (fadeIn(appTween(220)) + slideInHorizontally(appTween(280)) { it / 7 }) togetherWith
@@ -308,7 +343,7 @@ internal fun MoreFeaturesPage(
     ) { feature ->
         featureStates.SaveableStateProvider(feature?.name ?: "dashboard") {
         when (feature) {
-            null -> MoreDashboard(
+            null, MoreFeature.BAN_PICK -> MoreDashboard(
                 state = state,
                 hasSuggestionUnread = hasSuggestionUnread,
                 onSelect = {
@@ -318,7 +353,7 @@ internal fun MoreFeaturesPage(
             )
             MoreFeature.ANALYSIS -> FeatureScaffold("综合分析", onBack = { selected = null }) { ComprehensiveAnalysisScreen(state) }
             MoreFeature.CHECKIN -> FeatureScaffold("每日签到", onBack = { selected = null }) {
-                CheckinScreen(state, onCheckin, onCheckinRanks)
+                CheckinScreen(state, onCheckin, onCheckinRanks, onCheckinTimeRanks)
             }
             MoreFeature.RKS -> FeatureScaffold("RKS 计算器", onBack = {
                 achievementSelectedEntry = null
@@ -374,6 +409,7 @@ internal fun MoreFeaturesPage(
                     draft = state.rksCalculatorDraft,
                     entries = state.constantTableEntries,
                     remoteSongs = state.achievementSongResults,
+                    snapshot = state.snapshot,
                     imageFile = if (CustomRanking.fromPreference(state.rksCalculatorDraft.customRanking) == CustomRanking.B30) {
                         state.customB30ImageFile
                     } else {
@@ -427,15 +463,38 @@ private fun MoreDashboard(
     hasSuggestionUnread: Boolean,
     onSelect: (MoreFeature) -> Unit,
 ) {
+    val context = LocalContext.current
+    var showSupport by rememberSaveable { mutableStateOf(false) }
+    val supportPurple = afdianActionColor()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+        contentPadding = PaddingValues(
             start = AppPageHorizontalPadding, end = AppPageHorizontalPadding,
             top = 4.dp, bottom = 24.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        item { Text("更多", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 10.dp)) }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("更多", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                FilledTonalButton(
+                    onClick = { showSupport = true },
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = supportPurple.copy(alpha = .11f),
+                        contentColor = supportPurple,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Default.VolunteerActivism, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("爱发电")
+                }
+            }
+        }
         item {
             CheckinEntry(state) { onSelect(MoreFeature.CHECKIN) }
         }
@@ -462,6 +521,11 @@ private fun MoreDashboard(
         }
         item {
             FeatureGroup("小游戏") {
+                if (SHOW_BAN_PICK_ENTRY) {
+                    MoreFeatureTile("Ban & Pick", "",
+                        { Icon(Icons.Default.Tune, null) }, { onSelect(MoreFeature.BAN_PICK) })
+                    FeatureRowDivider()
+                }
                 MoreFeatureTile("RKS 猜猜乐", "单人 · 公开匹配",
                     { RksGuessIcon() }, { onSelect(MoreFeature.RKS_GUESS) })
                 FeatureRowDivider()
@@ -472,6 +536,15 @@ private fun MoreDashboard(
                     { Icon(Icons.Default.TextFields, null) }, { onSelect(MoreFeature.LETTER) })
             }
         }
+    }
+    if (showSupport) {
+        SupportUsDialog(
+            onDismiss = { showSupport = false },
+            onSupport = {
+                showSupport = false
+                openSupportPage(context)
+            },
+        )
     }
 }
 
@@ -975,6 +1048,7 @@ private fun CustomRankingScreen(
     draft: RksCalculatorDraft,
     entries: List<ConstantTableEntry>,
     remoteSongs: List<SongInfo>,
+    snapshot: B30Snapshot?,
     imageFile: File?,
     isGenerating: Boolean,
     isImporting: Boolean,
@@ -1002,6 +1076,9 @@ private fun CustomRankingScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val rows = editOrder.rows ?: sortedRows
+    val savedScores = remember(snapshot?.scoreRecords) {
+        snapshot?.scoreRecords.orEmpty().associateBy { "${it.songId}-${it.difficulty.uppercase()}" }
+    }
     val resolvedCharts = rows.map { row -> charts[row.sourceIndex].let {
         if (row.mirrored) it.copy(score = "1000000", accuracy = "100") else it
     } }
@@ -1122,10 +1199,21 @@ private fun CustomRankingScreen(
                             modifier = Modifier.weight(1f).onFocusChanged { inputFocus(row.stableKey, it.isFocused) })
                     }
                 } else {
-                    CustomChartSlotCard(index, ranking, resolvedCharts[index], onPick = { pickerIndex = sourceIndex },
+                    val chart = resolvedCharts[index]
+                    val savedScore = savedScores[customChartKey(chart)]
+                    val fullCombo = chart.isFullCombo ?: (
+                        savedScore?.isFullCombo == true && savedScore.score == chart.score.toIntOrNull() &&
+                            savedScore.accuracy.toFloat() == chart.accuracy.toFloatOrNull()
+                        )
+                    CustomChartSlotCard(index, ranking, chart, fullCombo, onPick = { pickerIndex = sourceIndex },
                         onClear = { updateCharts(charts.toMutableList().apply { this[sourceIndex] = CustomChartDraft() }) },
                         onScoreChange = { next -> updateCharts(charts.toMutableList().apply { this[sourceIndex] = this[sourceIndex].copy(score = next) }) },
                         onAccuracyChange = { next -> updateCharts(charts.toMutableList().apply { this[sourceIndex] = this[sourceIndex].copy(accuracy = next) }) },
+                        onFullComboChange = { checked ->
+                            updateCharts(charts.toMutableList().apply {
+                                this[sourceIndex] = this[sourceIndex].copy(isFullCombo = checked)
+                            })
+                        },
                         onInputFocus = { field, focused -> inputFocus("${row.stableKey}-$field", focused) },
                         onInputDone = { focusManager.clearFocus(); keyboard?.hide() },
                         linkedFrom = if (row.mirrored) rows.take(3).indexOfFirst { it.sourceIndex == sourceIndex } + 1 else null)
@@ -1338,10 +1426,12 @@ private fun CustomChartSlotCard(
     index: Int,
     ranking: CustomRanking,
     chart: CustomChartDraft,
+    fullCombo: Boolean,
     onPick: () -> Unit,
     onClear: () -> Unit,
     onScoreChange: (String) -> Unit,
     onAccuracyChange: (String) -> Unit,
+    onFullComboChange: (Boolean) -> Unit,
     onInputFocus: (String, Boolean) -> Unit,
     onInputDone: () -> Unit,
     linkedFrom: Int? = null,
@@ -1386,9 +1476,24 @@ private fun CustomChartSlotCard(
                         maxValue = 100.0, imeAction = ImeAction.Done, onDone = onInputDone,
                         modifier = Modifier.weight(1f).onFocusChanged { onInputFocus("accuracy", it.isFocused) })
                 }
-                if (calculatedRks != null) Text("RKS ${formatNumber(calculatedRks, 4)}", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp, fontFamily = AppNumericFont, modifier = Modifier.padding(vertical = 4.dp))
-                else Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.toggleable(
+                            value = fullCombo,
+                            role = Role.Checkbox,
+                            onValueChange = onFullComboChange,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = fullCombo, onCheckedChange = null, modifier = Modifier.size(48.dp))
+                        Text("FC（蓝 V）", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    calculatedRks?.let {
+                        Text("RKS ${formatNumber(it, 4)}", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp, fontFamily = AppNumericFont)
+                    }
+                }
             }
         }
     }
@@ -2274,7 +2379,7 @@ private fun SuggestionAuthorRow(author: SuggestionAuthor, modifier: Modifier = M
             }
         }
         Column(Modifier.padding(start = 10.dp)) {
-            Text(author.nickname, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            SponsorNickname(author.nickname, author.sponsorHighlight, fontWeight = FontWeight.Black)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 challengeModeLabel(author.challengeModeRank)?.let {
                     Text("课题 $it", color = AppAccent, fontSize = 10.sp)

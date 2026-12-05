@@ -1,0 +1,71 @@
+:root {
+  --sponsor-gold: #8a5800;
+  --afdian-purple: #6944b7;
+}
+
+:root[data-theme="dark"] {
+  --sponsor-gold: #f6ca70;
+  --afdian-purple: #bda3ff;
+}
+
+.sponsor-nickname {
+  color: var(--sponsor-gold);
+}
+
+.button.support-entry {
+  color: var(--afdian-purple);
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--afdian-purple) 11%, var(--surface));
+}
+
+.modal.support-dialog { max-width: 410px; }
+
+@keyframes support-unfold {
+  from {
+    clip-path: inset(42% 0 round 24px);
+    opacity: 0;
+    transform: translateY(8px) scale(.97);
+  }
+  to {
+    clip-path: inset(0 round 24px);
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .modal-backdrop:not([data-closing="true"]) > .support-dialog {
+    animation: support-unfold 360ms var(--motion-ease);
+  }
+}
+
+.support-visual {
+  display: grid;
+  place-items: center;
+  min-height: 78px;
+  border-radius: 16px;
+  color: var(--afdian-purple);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--afdian-purple) 16%, var(--surface)), var(--surface));
+}
+
+.support-benefits {
+  border-radius: 14px;
+  padding: 14px;
+  background: color-mix(in srgb, var(--sponsor-gold) 9%, var(--surface));
+}
+
+.support-benefits h3 { font-size: .94rem; }
+
+.support-perks {
+  display: grid;
+  gap: .35em;
+  margin: 0;
+  padding-inline-start: 1.1em;
+}
+
+.button.support-action {
+  background: #6944b7;
+  border-color: #6944b7;
+  color: #fff;
+}

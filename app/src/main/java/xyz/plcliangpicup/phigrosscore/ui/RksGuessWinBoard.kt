@@ -19,7 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -75,8 +74,8 @@ private fun RksGuessWinRow(row: xyz.plcliangpicup.phigrosscore.data.RksGuessWinR
         Text(row.rank.toString(), color = if (row.rank <= 3) AppAccent else AppTextMuted,
             fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 22.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(row.nickname, fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+            SponsorNickname(row.nickname, row.sponsorHighlight, style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium, maxLines = 2)
             Text("单人 ${row.singleWins} · 匹配 ${row.publicWins}", color = AppTextMuted, fontSize = 11.sp)
         }
         Text("${row.totalWins} 胜", color = AppAccent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
