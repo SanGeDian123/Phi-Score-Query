@@ -33,9 +33,9 @@ class CheckinImageRenderer(private val context: Context) {
                 .allowHardware(false).allowRgb565(false).size(1280, 720).build()
             ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }
-        val preview = async { fetch("$originalUrl?preview=1", "illustration-preview-v2-$songId") }
+        val preview = async { fetch("$originalUrl?preview=1", "illustration-preview-v2-${artworkCacheId(songId)}") }
         // Hedge a stalled preview, while retaining the original disk cache and old-server support.
-        val original = async { delay(250L); fetch(originalUrl, "illustration-full-$songId") }
+        val original = async { delay(250L); fetch(originalUrl, "illustration-full-${artworkCacheId(songId)}") }
         try {
             select<Bitmap?> {
                 preview.onAwait { it ?: original.await() }

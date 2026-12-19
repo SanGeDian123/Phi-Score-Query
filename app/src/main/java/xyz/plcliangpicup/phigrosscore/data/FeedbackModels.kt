@@ -17,7 +17,14 @@ data class Feedback(
 }
 
 @Serializable
-data class FeedbackDraft(val id: String, val title: String, val body: String, val images: List<String>)
+data class FeedbackDraft(
+    val id: String,
+    val title: String,
+    val body: String,
+    val images: List<String>,
+    val appVersion: String? = null,
+    val appVersionCode: Int? = null,
+)
 
 @Serializable
 data class FeedbackUpdates(val cursor: String, val items: List<Feedback>)

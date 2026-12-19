@@ -79,6 +79,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -200,9 +201,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-private const val SHOW_BAN_PICK_ENTRY = false
 
-private enum class MoreFeature { ANALYSIS, CHECKIN, RKS, ACHIEVEMENT, CUSTOM, SUGGESTION, RKS_GUESS, LETTER, GUESS_ART, BAN_PICK }
+
+private enum class MoreFeature { ANALYSIS, CHECKIN, RKS, PUSH_ADVICE, ACHIEVEMENT, CUSTOM, SUGGESTION, RKS_GUESS, LETTER, GUESS_ART, BAN_PICK }
 private enum class CalculatorMode(val label: String, val preferenceValue: String) {
     THREE_VALUE("知二推一", "three_value"),
     GROWTH("提升估算", "growth"),
@@ -272,6 +273,7 @@ internal fun MoreFeaturesPage(
     SideEffect {
         gameNavigation?.screen = when (selected) {
             MoreFeature.RKS_GUESS -> "rks"
+            MoreFeature.BAN_PICK -> "bp"
             MoreFeature.LETTER, MoreFeature.GUESS_ART -> "music"
             else -> null
         }
@@ -285,9 +287,14 @@ internal fun MoreFeaturesPage(
         }
     }
     LaunchedEffect(state.hasStoredSessionToken) {
-        if (state.hasStoredSessionToken) onCheckin(java.time.YearMonth.now(java.time.ZoneId.of("Asia/Shanghai")).toString(), false)
+        val now = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+        if (state.hasStoredSessionToken && (state.checkin?.serverDate != now.toString() ||
+                state.checkin.today == null || state.checkinError != null)) {
+            onCheckin(java.time.YearMonth.from(now).toString(), false)
+        }
     }
-    LaunchedEffect(state.checkin?.serverDate) {
+    LaunchedEffect(state.checkin?.serverDate, state.hasStoredSessionToken) {
+        if (!state.hasStoredSessionToken) return@LaunchedEffect
         val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
         delay(java.time.Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay(now.zone)).toMillis().coerceAtLeast(1000L))
         onCheckin(java.time.YearMonth.now(java.time.ZoneId.of("Asia/Shanghai")).toString(), false)
@@ -306,8 +313,7 @@ internal fun MoreFeaturesPage(
         }
     }
     BackHandler(
-        enabled = selected != null && !musicSelected &&
-            (SHOW_BAN_PICK_ENTRY || selected != MoreFeature.BAN_PICK),
+        enabled = selected != null && !musicSelected && selected != MoreFeature.BAN_PICK,
     ) {
         if (selected == MoreFeature.ACHIEVEMENT && achievementSelectedEntry != null) {
             achievementSelectedEntry = null
@@ -319,31 +325,15 @@ internal fun MoreFeaturesPage(
             selected = null
         }
     }
-    if (SHOW_BAN_PICK_ENTRY && selected == MoreFeature.BAN_PICK) {
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            title = { Text("Ban & Pick") },
-            text = { Text("暂未开放") },
-            confirmButton = { TextButton(onClick = { selected = null }) { Text("知道了") } },
-        )
-    }
-    AnimatedContent(
-        targetState = selected.takeUnless { it == MoreFeature.BAN_PICK },
-        transitionSpec = {
-            if (targetState != null) {
-                (fadeIn(appTween(220)) + slideInHorizontally(appTween(280)) { it / 7 }) togetherWith
-                    (fadeOut(appTween(150)) + slideOutHorizontally(appTween(220)) { -it / 9 })
-            } else {
-                (fadeIn(appTween(220)) + slideInHorizontally(appTween(280)) { -it / 7 }) togetherWith
-                    (fadeOut(appTween(150)) + slideOutHorizontally(appTween(220)) { it / 9 })
-            }
-        },
-        label = "more-feature-transition",
+    PageTransition(
+        targetState = selected,
+        direction = { _, to -> if (to == null) -1 else 1 },
         modifier = modifier.fillMaxSize(),
     ) { feature ->
         featureStates.SaveableStateProvider(feature?.name ?: "dashboard") {
         when (feature) {
-            null, MoreFeature.BAN_PICK -> MoreDashboard(
+            MoreFeature.BAN_PICK -> BanPickPage(state) { selected = null }
+            null -> MoreDashboard(
                 state = state,
                 hasSuggestionUnread = hasSuggestionUnread,
                 onSelect = {
@@ -352,6 +342,9 @@ internal fun MoreFeaturesPage(
                 },
             )
             MoreFeature.ANALYSIS -> FeatureScaffold("综合分析", onBack = { selected = null }) { ComprehensiveAnalysisScreen(state) }
+            MoreFeature.PUSH_ADVICE -> FeatureScaffold("推分建议", onBack = { selected = null }) {
+                if (!state.timeRewindMode) PushAdviceRoute(state, onRefreshB30)
+            }
             MoreFeature.CHECKIN -> FeatureScaffold("每日签到", onBack = { selected = null }) {
                 CheckinScreen(state, onCheckin, onCheckinRanks, onCheckinTimeRanks)
             }
@@ -472,17 +465,21 @@ private fun MoreDashboard(
             start = AppPageHorizontalPadding, end = AppPageHorizontalPadding,
             top = 4.dp, bottom = 24.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(if (state.newUiEnabled) 14.dp else 18.dp),
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = if (state.newUiEnabled) 10.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("更多", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
                 FilledTonalButton(
-                    onClick = { showSupport = true },
+                    onClick = {
+                        if (state.sponsorPromptSuppressed || state.sponsorSettings?.isSponsor != false || state.sponsorSettingsBusy)
+                            openSupportPage(context)
+                        else showSupport = true
+                    },
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = supportPurple.copy(alpha = .11f),
                         contentColor = supportPurple,
@@ -498,12 +495,27 @@ private fun MoreDashboard(
         item {
             CheckinEntry(state) { onSelect(MoreFeature.CHECKIN) }
         }
+        if (state.newUiEnabled && !state.timeRewindMode) {
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ToolSpotlight(analysis = true, modifier = Modifier.weight(1f)) { onSelect(MoreFeature.ANALYSIS) }
+                    ToolSpotlight(analysis = false, modifier = Modifier.weight(1f)) { onSelect(MoreFeature.PUSH_ADVICE) }
+                }
+            }
+        }
         item {
             FeatureGroup("成绩工具") {
-                MoreFeatureTile("综合分析", "查看能力五维图", { Icon(Icons.Default.Insights, null) }, { onSelect(MoreFeature.ANALYSIS) })
-                FeatureRowDivider()
+                if (!state.newUiEnabled || state.timeRewindMode) {
+                    MoreFeatureTile("综合分析", "查看能力五维图", { Icon(Icons.Default.Insights, null) }, { onSelect(MoreFeature.ANALYSIS) })
+                    FeatureRowDivider()
+                }
                 MoreFeatureTile("RKS 计算器", "推算 · 提升估算 · 分数 / ACC",
                     { Icon(Icons.Default.Calculate, null) }, { onSelect(MoreFeature.RKS) })
+                if (!state.newUiEnabled && !state.timeRewindMode) {
+                    FeatureRowDivider()
+                    MoreFeatureTile("推分建议", "",
+                        { Icon(Icons.AutoMirrored.Filled.TrendingUp, null) }, { onSelect(MoreFeature.PUSH_ADVICE) })
+                }
                 FeatureRowDivider()
                 MoreFeatureTile("谱面评级达成率", "查看评级分布与个人百分位",
                     { Icon(Icons.Default.Insights, null) }, { onSelect(MoreFeature.ACHIEVEMENT) })
@@ -521,11 +533,9 @@ private fun MoreDashboard(
         }
         item {
             FeatureGroup("小游戏") {
-                if (SHOW_BAN_PICK_ENTRY) {
-                    MoreFeatureTile("Ban & Pick", "",
-                        { Icon(Icons.Default.Tune, null) }, { onSelect(MoreFeature.BAN_PICK) })
-                    FeatureRowDivider()
-                }
+                MoreFeatureTile("Ban & Pick", "快捷进行禁选操作",
+                    { Icon(Icons.Default.Tune, null) }, { onSelect(MoreFeature.BAN_PICK) })
+                FeatureRowDivider()
                 MoreFeatureTile("RKS 猜猜乐", "单人 · 公开匹配",
                     { RksGuessIcon() }, { onSelect(MoreFeature.RKS_GUESS) })
                 FeatureRowDivider()
@@ -537,7 +547,7 @@ private fun MoreDashboard(
             }
         }
     }
-    if (showSupport) {
+    if (showSupport && !state.sponsorPromptSuppressed) {
         SupportUsDialog(
             onDismiss = { showSupport = false },
             onSupport = {
@@ -549,9 +559,31 @@ private fun MoreDashboard(
 }
 
 @Composable
+private fun ToolSpotlight(analysis: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val ink = if (analysis) AppAccent else if (MaterialTheme.colorScheme.onSurface.red > .6f)
+        Color(0xFFB9A6FF) else Color(0xFF7143C0)
+    Column(modifier.appPressMotion(interaction, .965f).clip(MaterialTheme.shapes.medium)
+        .background(AppSurface).background(Brush.linearGradient(listOf(ink.copy(alpha = .12f), Color.Transparent)))
+        .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (analysis) Icons.Default.Insights else Icons.AutoMirrored.Filled.TrendingUp,
+                contentDescription = null, tint = ink, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Default.ChevronRight, null, tint = ink.copy(alpha = .72f), modifier = Modifier.size(17.dp))
+        }
+        Text(if (analysis) "综合分析" else "推分建议", style = MaterialTheme.typography.titleMedium)
+        Text(if (analysis) "查看五维能力" else "按目标挑选谱面",
+            style = MaterialTheme.typography.bodySmall, color = AppTextMuted)
+    }
+}
+
+@Composable
 private fun FeatureGroup(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = AppTextMuted, fontSize = 12.sp,
+        if (LocalNewUi.current) Text(title, style = MaterialTheme.typography.titleMedium)
+        else Text(title, color = AppTextMuted, fontSize = 12.sp,
             fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(AppSurface)) {
             content()
@@ -587,11 +619,12 @@ private fun MoreFeatureTile(
     hasUnread: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val modern = LocalNewUi.current
     var appeared by rememberSaveable { mutableStateOf(false) }
-    val glow = remember { Animatable(if (appeared) 1f else 0f) }
+    val glow = remember(modern) { Animatable(if (modern || appeared) 1f else 0f) }
     val interactionSource = remember { MutableInteractionSource() }
-    LaunchedEffect(Unit) {
-        if (!appeared) {
+    LaunchedEffect(modern) {
+        if (!modern && !appeared) {
             delay(180)
             glow.animateTo(1f, appTween(520))
             appeared = true
@@ -604,7 +637,7 @@ private fun MoreFeatureTile(
         ),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 76.dp)
+            .heightIn(min = if (modern) 62.dp else 76.dp)
             .appPressMotion(interactionSource)
             .graphicsLayer {
                 translationY = (1f - glow.value) * 7f
@@ -617,7 +650,7 @@ private fun MoreFeatureTile(
             ),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (modern) 10.dp else 15.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -2045,7 +2078,6 @@ private fun AchievementChartCard(
     entry: xyz.plcliangpicup.phigrosscore.data.ConstantTableEntry,
     onClick: () -> Unit,
 ) {
-    var useFallback by remember(entry.song.id) { mutableStateOf(false) }
     Card(
         shape = RoundedCornerShape(13.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .72f)),
@@ -2055,13 +2087,11 @@ private fun AchievementChartCard(
             AsyncImage(
                 model = lowArtworkRequest(
                     LocalContext.current, entry.song.id,
-                    if (useFallback) achievementFallbackIllustrationUrl(entry.song.id)
-                    else achievementIllustrationUrl(entry.song.id),
+                    achievementIllustrationUrl(entry.song.id),
                 ),
                 contentDescription = "${entry.song.name} 曲绘",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
-                onError = { if (!useFallback) useFallback = true },
             )
             Box(
                 Modifier.matchParentSize().background(
@@ -2146,8 +2176,6 @@ private fun achievementGradeDrawable(grade: String): Int = when (grade.uppercase
 private fun achievementIllustrationUrl(songId: String): String =
     "${BuildConfig.API_BASE_URL.trimEnd('/')}/_ill/illLow/${Uri.encode(songId)}.png"
 
-private fun achievementFallbackIllustrationUrl(songId: String): String =
-    "https://raw.githubusercontent.com/Catrong/phi-plugin-ill/main/illLow/${Uri.encode(songId)}.png"
 
 @Composable
 private fun ScoreImagePickerCard(

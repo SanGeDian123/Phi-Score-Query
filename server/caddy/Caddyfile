@@ -121,6 +121,17 @@ api.plc-liangpi-cup.xyz {
 		}
 	}
 
+	@psqBanPickUpgrade path /api/v2/bp/rooms /api/v2/bp/rooms/*
+	handle @psqBanPickUpgrade {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:3939 {
+			header_up -X-Exchange-Secret
+			header_up -X-OpenApi-Token
+		}
+	}
+
 	@dailyCheckinApi path /api/v2/checkin /api/v2/checkin/leaderboard
 	handle @dailyCheckinApi {
 		request_body {

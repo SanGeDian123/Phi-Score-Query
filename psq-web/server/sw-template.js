@@ -12,17 +12,23 @@ self.addEventListener('install', event => {
 });
 self.addEventListener('activate', event => {
     event.waitUntil((async () => {
-      for (const name of await caches.keys()) if (name.startsWith('psq-shell-') && name !== SHELL) await caches.delete(name);
+      const previousShells = (await caches.keys()).filter(name => name.startsWith('psq-shell-') && name !== SHELL);
+      for (const name of previousShells) await caches.delete(name);
       await self.clients.claim();
       if (!AUTO_ACTIVATE) return;
-      const status = await fetch('/api/auth/status', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(8000) }).then(reply => reply.ok ? reply.json() : null).catch(() => null);
+      const appClients = [];
       for (const client of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) {
         const url = new URL(client.url);
         // Refresh cached public content; keep an existing user's open app untouched.
         if (url.origin !== self.location.origin) continue;
         // Navigation must not delay activation: its fetch needs this worker active.
-        if (url.pathname === '/') client.navigate(client.url).catch(() => {});
-        else if (/^\/app(?:\/|$)/.test(url.pathname) && status?.loggedIn === false && status?.loginEnabled === false) client.navigate('/').catch(() => {});
+        if (url.pathname === '/' && previousShells.length > 0) client.navigate(client.url).catch(() => {});
+        else if (/^\/app(?:\/|$)/.test(url.pathname)) appClients.push(client);
+      }
+      if (!appClients.length) return;
+      const status = await fetch('/api/auth/status', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(8000) }).then(reply => reply.ok ? reply.json() : null).catch(() => null);
+      if (status?.loggedIn === false && status?.loginEnabled === false) {
+        for (const client of appClients) client.navigate('/').catch(() => {});
       }
     })());
 });

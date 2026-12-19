@@ -9,6 +9,19 @@ import org.junit.Test
 class BanPickTest {
     private val pool = (0..19).map { BpChart("song$it", "Song $it", if (it<4) "AT" else "IN", 14.5, "3.2.0") }
 
+    @Test fun exactSongIdsIntersectFiltersAndIsolateDraw() {
+        val songs = listOf(BpChart("a", "Same", "IN", 15.0), BpChart("a", "Same", "AT", 16.0),
+            BpChart("b", "Same", "IN", 15.0), BpChart("c", "Same", "IN", 15.0))
+        val rules = BpRules(bans = 0, picks = 1, songIds = setOf("a"), randomCount = 1,
+            randomLevels = emptyList(), randomScope = DrawScope(listOf("IN"), 14.0, 16.0, songIds = setOf("b")))
+        val room = rules.start(rules.candidates(songs))
+        assertEquals(listOf("a", "a"), room.availableSlots().map { room.charts!![it].id })
+        assertEquals("b", room.charts!!.single { it.drawOnly }.id)
+        assertEquals(rules, Json.decodeFromString<BpRules>(Json.encodeToString(rules)))
+        assertEquals(1, rules.copy(maxConstant = 15.0, randomScope = null).candidates(songs).size)
+        assertTrue(rules.copy(songIds = emptySet(), randomScope = null).candidates(songs).isEmpty())
+    }
+
     @Test fun releaseRangeUsesTheAdditionalChartVersion() {
         val song = SongInfo(id = "Credits.Frums", name = "Credits", composer = "Frums", illustrator = "", chartConstants = emptyMap(),
             release = SongReleaseInfo("1.0.0", mapOf("AT" to "3.10.0")))
@@ -48,5 +61,33 @@ class BanPickTest {
         assertEquals("done",banOnly.localMove(1,0).localMove(2,1).phase)
         assertNotNull(BpRules(bans=0,picks=0).problem(pool))
         assertNotNull(BpRules(randomCount=5,randomLevels=listOf("AT")).problem(pool))
+    }
+
+    @Test fun independentDrawScopeSurvivesResumeAndCannotBePicked() {
+        val rules = BpRules(bans = 0, picks = 1, levels = listOf("IN"), sample = 2, randomCount = 2,
+            randomLevels = emptyList(), randomScope = DrawScope(listOf("AT"),14.5,14.5,"3.2.0","3.2.0"))
+        val charts = rules.candidates(pool + BpChart("new","new","AT",14.5,"3.3.0"))
+        assertEquals(4, charts.count { it.drawOnly })
+        var room = rules.start(charts)
+        assertEquals(2, room.availableSlots().size)
+        for (seat in 1..2) {
+            room = Json.decodeFromString(Json.encodeToString(room))
+            val slot = room.availableSlots().first()
+            assertEquals("IN", room.charts!![slot].level)
+            room = room.localMove(seat, slot)
+        }
+        assertEquals(2,room.moves.count { it.kind == "random" && room.charts!![it.slot].level == "AT" })
+        assertEquals(4,room.moves.distinctBy { it.slot }.size)
+    }
+
+    @Test fun tightOverlapReservesEnoughManualAndDrawSlots() {
+        val rules = BpRules(bans = 0, picks = 1, sample = 2, randomCount = 4,
+            randomLevels = emptyList(), randomScope = DrawScope(listOf("AT"),0.0,18.0))
+        repeat(20) { seed ->
+            var room = rules.start(rules.candidates(pool.take(6)), Random(seed))
+            for (seat in 1..2) room = room.localMove(seat, room.availableSlots().first())
+            assertEquals(6, room.moves.distinctBy { it.slot }.size)
+        }
+        assertNotNull(rules.problem(rules.candidates(pool.take(5))))
     }
 }

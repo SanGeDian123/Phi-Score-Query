@@ -22,6 +22,7 @@ internal class AppUpdateDownloader(baseUrl: String, httpClient: OkHttpClient) {
     suspend fun download(
         update: AppUpdateManifest,
         destination: File,
+        installed: File? = null,
         onProgress: (Long, Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val downloadUrl = update.apkUrl.toHttpUrlOrNull() ?: throw IOException("安装包下载地址无效")
@@ -46,7 +47,9 @@ internal class AppUpdateDownloader(baseUrl: String, httpClient: OkHttpClient) {
             .header("Cache-Control", "no-cache")
             .get().build()
         try {
-            for (attempt in 0 until ATTEMPTS) {
+            val reused = installed != null && expectedSize != null &&
+                ApkRangeUpdate(client, request, expectedSize).reconstruct(installed, temp, expectedHash, onProgress)
+            if (!reused) for (attempt in 0 until ATTEMPTS) {
                 currentCoroutineContext().ensureActive()
                 try {
                     receive(update, request, temp, expectedHash, onProgress)

@@ -2,7 +2,11 @@ package xyz.plcliangpicup.phigrosscore.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import kotlinx.coroutines.Job
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -102,51 +106,73 @@ internal fun SwipeNavigationDrawer(
     unreadPages: Set<AppPage> = emptySet(),
 ) {
     val progress = remember { Animatable(0f) }
-    val dragOffset = remember { Animatable(0f) }
     var sheetHeight by remember { mutableFloatStateOf(1f) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
+    var settling by remember { mutableStateOf<Job?>(null) }
     var closing by remember { mutableStateOf(false) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(220)) }
-    val close: () -> Unit = {
-        if (!closing) {
+    LaunchedEffect(closing) {
+        if (closing) {
+            progress.animateTo(0f, appTween(155, easing = ExitEasing))
+            currentOnDismiss()
+        } else {
+            progress.animateTo(1f, appTween(225, easing = EnterEasing))
+        }
+    }
+    val close = remember {
+        {
+            settling?.cancel()
             closing = true
-            scope.launch {
-                progress.animateTo(0f, tween(180))
-                currentOnDismiss()
+        }
+    }
+    // Apply pointer deltas synchronously, with only one cancellable job for a release.
+    val dragBy: (Float) -> Float = remember {
+        { delta ->
+            if (closing) 0f else {
+                settling?.cancel()
+                val before = dragOffset
+                dragOffset = (before + delta).coerceIn(0f, sheetHeight)
+                dragOffset - before
             }
         }
     }
-    val closeCurrent by rememberUpdatedState(close)
     val density = LocalDensity.current
     val dismissDistance = with(density) { 48.dp.toPx() }
     val dismissVelocity = with(density) { 600.dp.toPx() }
     val settle: (Float) -> Unit = { velocity ->
-        if (dragOffset.value >= dismissDistance || velocity > dismissVelocity) close()
-        else scope.launch { dragOffset.animateTo(0f, tween(150)) }
+        settling?.cancel()
+        if (!closing && dragOffset > 0f) {
+            if (velocity > dismissVelocity || (velocity > -dismissVelocity && dragOffset >= dismissDistance)) {
+                close()
+            } else {
+                settling = scope.launch {
+                    animate(dragOffset, 0f, animationSpec = appTween(175, easing = EnterEasing)) { y, _ ->
+                        dragOffset = y
+                    }
+                }
+            }
+        }
     }
     val settleCurrent by rememberUpdatedState(settle)
     val scrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y < 0f && dragOffset.value > 0f) {
-                    val consumed = available.y.coerceAtLeast(-dragOffset.value)
-                    scope.launch { dragOffset.snapTo((dragOffset.value + consumed).coerceAtLeast(0f)) }
-                    return Offset(0f, consumed)
+                if (source == NestedScrollSource.UserInput && available.y < 0f && dragOffset > 0f) {
+                    return Offset(0f, dragBy(available.y))
                 }
                 return Offset.Zero
             }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    scope.launch { dragOffset.snapTo((dragOffset.value + available.y).coerceAtMost(sheetHeight)) }
-                    return Offset(0f, available.y)
+                    return Offset(0f, dragBy(available.y))
                 }
                 return Offset.Zero
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (dragOffset.value > 0f) {
+                if (dragOffset > 0f) {
                     settleCurrent(available.y)
-                    return available
+                    return Velocity(0f, available.y)
                 }
                 return Velocity.Zero
             }
@@ -164,28 +190,28 @@ internal fun SwipeNavigationDrawer(
       }
       Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().graphicsLayer {
-            alpha = progress.value * (1f - dragOffset.value / sheetHeight).coerceIn(0f, 1f)
+            alpha = progress.value * (1f - dragOffset / sheetHeight).coerceIn(0f, 1f)
         }.background(Color.Black.copy(alpha = .32f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                 onClickLabel = "关闭全部功能", onClick = close))
         Column(
             Modifier.align(Alignment.BottomCenter).statusBarsPadding().widthIn(max = AppReadableMaxWidth)
                 .fillMaxWidth().onSizeChanged { sheetHeight = it.height.toFloat().coerceAtLeast(1f) }
-                .graphicsLayer { translationY = sheetHeight * (1f - progress.value) + dragOffset.value }
+                .graphicsLayer { translationY = sheetHeight - (sheetHeight - dragOffset) * progress.value }
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(AppSurface)
                 .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                 .navigationBarsPadding().nestedScroll(scrollConnection),
         ) {
-        Box(Modifier.fillMaxWidth().height(36.dp).pointerInput(Unit) {
-            detectVerticalDragGestures(
-                onVerticalDrag = { change, delta ->
-                    change.consume()
-                    scope.launch { dragOffset.snapTo((dragOffset.value + delta).coerceIn(0f, sheetHeight)) }
-                },
-                onDragEnd = { settleCurrent(0f) },
-                onDragCancel = { scope.launch { dragOffset.animateTo(0f, tween(150)) } },
+        Box(Modifier.fillMaxWidth().height(36.dp)
+            .draggable(
+                state = rememberDraggableState { delta -> dragBy(delta) },
+                orientation = Orientation.Vertical,
+                enabled = !closing,
+                onDragStopped = { velocity -> settleCurrent(velocity) },
             )
-        }.clickable(onClickLabel = "收起全部功能", onClick = { closeCurrent() }), contentAlignment = Alignment.Center) {
+            .clickable(enabled = !closing, onClickLabel = "收起全部功能", onClick = close),
+            contentAlignment = Alignment.Center,
+        ) {
             Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(999.dp)).background(AppTextMuted.copy(alpha = .35f)))
         }
         Text("全部功能", fontSize = 22.sp, fontWeight = FontWeight.SemiBold,

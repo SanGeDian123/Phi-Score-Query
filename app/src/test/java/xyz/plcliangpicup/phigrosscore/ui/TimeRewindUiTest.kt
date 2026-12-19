@@ -30,7 +30,7 @@ import kotlinx.serialization.json.Json
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TimeRewindUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val output = File("C:/Users/Administrator/Documents/Codex/2026-10-24/phi-plugin-2025-2-14-phigros/outputs/TimeRewind")
+    private val output = File(System.getProperty("psq.preview") ?: "../design-previews/time-rewind")
 
     private fun fixture(page: AppPage, rewind: Boolean): AppUiState {
         val context = compose.activity.applicationContext

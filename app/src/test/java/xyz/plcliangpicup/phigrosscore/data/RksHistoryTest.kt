@@ -12,6 +12,39 @@ import java.time.Instant
 import java.io.IOException
 
 class RksHistoryTest {
+    @Test fun readsPast3000AndResumesSameCursorAfterRateLimitAndTimeout() = runTest {
+        val now = Instant.parse("2026-12-20T00:00:00Z").toEpochMilli()
+        val requested = mutableListOf<Int>()
+        val records = List(6407) { i ->
+            RksHistoryItem(16.0 - i / 10000.0, .0001, Instant.ofEpochMilli(now - i * 60000L).toString())
+        }
+        val result = loadRksHistoryRange(RksTrendRange.ALL, now, fetchPage = { cursor ->
+            val offset = cursor?.toInt() ?: 0
+            requested += offset
+            if (offset == 3000) when (requested.count { it == offset }) {
+                1 -> throw ApiException(429, "rate limited")
+                2 -> throw java.net.SocketTimeoutException()
+            }
+            val end = minOf(offset + 200, records.size)
+            RksHistoryResponse(records.subList(offset, end), total = records.size,
+                hasMore = end < records.size, nextCursor = end.toString().takeIf { end < records.size })
+        })
+        assertEquals(3, requested.count { it == 3000 })
+        assertEquals(1, requested.count { it == 0 })
+        assertEquals(records.asReversed(), result.items.trendPoints(RksTrendRange.ALL, now))
+        assertFalse(result.hasMore)
+    }
+
+    @Test fun manualRetryContinuesFromTheInterruptedPage() = runTest {
+        val item = RksHistoryItem(15.0, createdAt = "2026-12-20T00:00:00Z")
+        val partial = RksHistoryResponse(List(3000) { item }, total = 3001, hasMore = true, nextCursor = "page16")
+        val result = loadRksHistoryRange(RksTrendRange.ALL, 0L, partial, fetchPage = {
+            assertEquals("page16", it)
+            RksHistoryResponse(listOf(item), total = 3001)
+        })
+        assertEquals(3001, result.items.size)
+    }
+
     @Test fun bearerHistoryRequestUsesCursorAndPreservesServerDelta() = runTest {
         MockWebServer().use { server ->
             server.start()

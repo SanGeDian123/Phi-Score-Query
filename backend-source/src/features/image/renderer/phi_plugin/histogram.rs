@@ -83,7 +83,8 @@ impl RksHistogram {
         (0..=count).map(move |index| (self.domain_min + index as f64 * self.step, index as f64 / count as f64))
     }
 
-    pub(super) fn write_svg(&self, svg: &mut String, y: f64) -> Result<(), AppError> {
+    pub(super) fn write_svg(&self, svg: &mut String, y: f64, noise: bool) -> Result<(), AppError> {
+        let texture = if noise { r##"<rect x="30" width="1140" height="310" fill="url(#noise-surface)" fill-opacity=".94"/>"## } else { "" };
         // Mirror the 1200 px HTML canvas: 95% panel width, 100 px padding,
         // 310 px height and a 0.3 slope on both clipped edges.
         writeln!(svg, r##"<g id="phi-rks-histogram" transform="translate(0 {y:.1})">
@@ -99,7 +100,7 @@ impl RksHistogram {
   </style>
 </defs>
 <g clip-path="url(#phi-histogram-clip)">
-  <rect x="30" width="1140" height="310" fill="#000" fill-opacity=".62"/>
+  <rect x="30" width="1140" height="310" fill="#000" fill-opacity=".62"/>{texture}
   <path d="M30 1 H1170" stroke="#fff" stroke-opacity=".9" stroke-width="2"/>
   <path d="M30 309 H1170" stroke="#00b7f0" stroke-opacity=".75" stroke-width="2"/>
   <text x="130" y="37" font-size="13" fill="#00b7f0" style="fill:#00b7f0">RKS DISTRIBUTION</text>
@@ -237,7 +238,7 @@ mod tests {
         .unwrap();
         let mut svg =
             String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="310">"#);
-        histogram.write_svg(&mut svg, 0.0).unwrap();
+        histogram.write_svg(&mut svg, 0.0, false).unwrap();
         svg.push_str("</svg>");
         let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
         let mut pixmap = resvg::tiny_skia::Pixmap::new(1200, 310).unwrap();

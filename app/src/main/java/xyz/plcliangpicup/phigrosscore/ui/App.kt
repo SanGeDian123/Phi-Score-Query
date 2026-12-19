@@ -2,6 +2,8 @@
 
 package xyz.plcliangpicup.phigrosscore.ui
 
+import xyz.plcliangpicup.phigrosscore.data.artworkCacheId
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -23,6 +25,12 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -110,6 +118,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -194,11 +203,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
@@ -243,6 +254,8 @@ import androidx.core.content.ContextCompat
 import coil.ImageLoader
 import coil.imageLoader
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -252,6 +265,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.plcliangpicup.phigrosscore.BuildConfig
+import xyz.plcliangpicup.phigrosscore.data.TestRelease
 import xyz.plcliangpicup.phigrosscore.R
 import xyz.plcliangpicup.phigrosscore.data.AppAnnouncement
 import xyz.plcliangpicup.phigrosscore.data.B30Item
@@ -285,7 +299,12 @@ import xyz.plcliangpicup.phigrosscore.data.calculateP30Rks
 import xyz.plcliangpicup.phigrosscore.data.selectBestCharts
 import xyz.plcliangpicup.phigrosscore.data.selectPerfectCharts
 import java.io.File
-import java.security.MessageDigest
+import okio.ByteString.Companion.encodeUtf8
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -339,7 +358,10 @@ private const val EXIT_CONFIRM_TIMEOUT_MS = 2_000L
 private const val SUPPORT_URL = "https://afdian.com/a/TripleDots"
 private const val EXPERIENCE_SURVEY_URL = "https://wj.qq.com/s2/27522729/6kti/"
 
-private val changelogEntries = listOf(
+private val changelogEntries = if (TestRelease.enabled) {
+    listOf(ChangelogEntry(BuildConfig.VERSION_NAME, "测试版本", TestRelease.changes))
+} else listOf(
+    ChangelogEntry("Pre-0.9.8.3", "", TestRelease.changes),
     ChangelogEntry(
         "Pre-0.9.8.2", "",
         listOf(
@@ -781,12 +803,15 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
     val homeInForeground = lifecycleState == Lifecycle.State.RESUMED && state.isLoggedIn &&
         state.page == AppPage.HOME && moderationStatus?.accountSuspended != true
     val homeUnobstructed = homeInForeground && !navigationMenuOpen && feedbackPage == null && !showExperienceSurvey
-    val startupPromptReady = homeUnobstructed && !touchingContent && lastHomeBackPressAt == 0L &&
+    val startupPromptReady = homeUnobstructed && lastHomeBackPressAt == 0L &&
         state.canScheduleStartupPrompt() && state.startupPrompt == null
-    LaunchedEffect(startupPromptReady, lastInteraction) {
-        if (startupPromptReady) {
-            delay(1_200)
-            viewModel.presentStartupPrompt()
+    // Observe gestures inside the effect so a touch does not recompose the whole shell.
+    LaunchedEffect(startupPromptReady) {
+        if (startupPromptReady) snapshotFlow { lastInteraction to touchingContent }.collectLatest { (_, touching) ->
+            if (!touching) {
+                delay(1_200)
+                viewModel.presentStartupPrompt()
+            }
         }
     }
     LaunchedEffect(state.isLoggedIn) {
@@ -819,17 +844,17 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
             viewModel.dismissMessage()
         }
     }
-    val prefetchArtworkIds = remember(state.snapshot?.updatedScores, state.songResults) {
+    val prefetchArtworkIds = remember(state.snapshot?.items, state.newUiEnabled, state.snapshot?.updatedScores, state.songResults) {
         buildList {
-            state.snapshot?.updatedScores?.forEach { add(it.songId) }
-            state.songResults.forEach { add(it.songId) }
-        }.distinct().take(10)
+            state.snapshot?.updatedScores?.take(4)?.forEach { add(it.songId) }
+            state.songResults.take(6).forEach { add(it.songId) }
+            if (state.newUiEnabled) state.snapshot?.items?.forEach { add(it.songId) }
+            state.snapshot?.updatedScores?.take(12)?.forEach { add(it.songId) }
+        }.filter(String::isNotBlank).distinct().take(44)
     }
-    LaunchedEffect(prefetchArtworkIds) {
-        prefetchArtworkIds.forEach { songId ->
-            context.imageLoader.enqueue(
-                lowArtworkRequest(context, songId, illustrationUrl(songId)),
-            )
+    LaunchedEffect(prefetchArtworkIds, state.isOffline) {
+        if (!state.isOffline) prefetchImages(context, prefetchArtworkIds) { songId ->
+            lowArtworkRequest(context, songId, illustrationUrl(songId))
         }
     }
     val canExitWithBack = state.isLoggedIn && moderationStatus?.accountSuspended != true
@@ -943,11 +968,13 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
                 onRefreshAnnouncements = viewModel::refreshAnnouncementHistory,
                 onLoadSponsors = viewModel::loadSponsors,
                 onSponsorHighlightChange = viewModel::setSponsorHighlightVisible,
+                onNewUiChange = viewModel::setNewUiEnabled,
                 onRevealSessionToken = viewModel::revealSessionToken,
                 onHideSessionToken = viewModel::hideSessionToken,
                 onLogout = viewModel::logout,
                 onDismissNavigationGuide = viewModel::dismissNavigationGuide,
                 onRefreshRksHistory = { viewModel.refreshRksHistory() },
+                onRetryRksHistory = viewModel::retryRksHistory,
                 onRksTrendRangeChange = viewModel::setRksTrendRange,
                 onStartTimeRewind = viewModel::requestTimeRewind,
                 onConfirmTimeRewind = viewModel::startTimeRewind,
@@ -1033,7 +1060,7 @@ private fun PhigrosScoreAppContent(viewModel: AppViewModel) {
     if (showExperienceSurvey && state.isLoggedIn && moderationStatus?.accountSuspended != true) {
         ExperienceSurveyDialog(onDismiss = { showExperienceSurvey = false })
     }
-    if (homeUnobstructed && state.startupPrompt == StartupPrompt.SPONSOR) {
+    if (homeUnobstructed && !state.sponsorPromptSuppressed && state.startupPrompt == StartupPrompt.SPONSOR) {
         SupportUsDialog(
             onDismiss = viewModel::dismissSponsorPrompt,
             onSupport = {
@@ -1840,7 +1867,9 @@ internal fun MainShell(
     onDismissNavigationGuide: () -> Unit,
     onLoadSponsors: suspend () -> List<String> = { emptyList() },
     onSponsorHighlightChange: (Boolean) -> Unit = {},
+    onNewUiChange: (Boolean) -> Unit = {},
     onRefreshRksHistory: () -> Unit = {},
+    onRetryRksHistory: () -> Unit = onRefreshRksHistory,
     onRksTrendRangeChange: (RksTrendRange) -> Unit = {},
     onConfirmTimeRewind: () -> Unit = {},
     onCancelTimeRewind: () -> Unit = {},
@@ -1895,8 +1924,9 @@ internal fun MainShell(
             else -> false
         }
         val keyboardVisible = WindowInsets.isImeVisible
+        val testFootnoteHeight = if (TestRelease.enabled) with(LocalDensity.current) { 14.sp.toDp() + 6.dp } else 0.dp
         val navigationBottomPadding by animateDpAsState(
-            targetValue = if (keyboardVisible || gameNavigationHidden) 0.dp else if (state.useSwipeNavigation) 48.dp else 76.dp,
+            targetValue = if (keyboardVisible || gameNavigationHidden) 0.dp else testFootnoteHeight + if (state.useSwipeNavigation) 48.dp else 80.dp,
             animationSpec = appTween(180), label = "navigation-bottom-padding",
         )
         val openNavigation: () -> Unit = {
@@ -2003,7 +2033,7 @@ internal fun MainShell(
                 Box(
                     Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).background(AppBackground),
                 ) {
-                    CompositionLocalProvider(LocalGameNavigation provides gameNavigation) {
+                    CompositionLocalProvider(LocalGameNavigation provides gameNavigation, LocalNewUi provides state.newUiEnabled) {
                         PageContent(
                         state = state,
                         snackbar = snackbar,
@@ -2056,15 +2086,17 @@ internal fun MainShell(
                         onRefreshAnnouncements = onRefreshAnnouncements,
                         onLoadSponsors = onLoadSponsors,
                         onSponsorHighlightChange = onSponsorHighlightChange,
+                        onNewUiChange = onNewUiChange,
                         onRevealSessionToken = onRevealSessionToken,
                         onHideSessionToken = onHideSessionToken,
                         onLogout = onLogout,
                         onStartTimeRewind = onStartTimeRewind,
                         onExitTimeRewind = exitWithAnimation,
                         onRefreshRksHistory = onRefreshRksHistory,
+                        onRetryRksHistory = onRetryRksHistory,
                         onRksTrendRangeChange = onRksTrendRangeChange,
                         onDismissNavigationGuide = onDismissNavigationGuide,
-                        modifier = Modifier.fillMaxSize().padding(bottom = navigationBottomPadding),
+                        modifier = Modifier.fillMaxSize().navigationInset { navigationBottomPadding },
                     )
                     }
                     AnimatedContent(
@@ -2072,24 +2104,29 @@ internal fun MainShell(
                         modifier = Modifier.align(Alignment.BottomCenter),
                         contentAlignment = Alignment.BottomCenter,
                         transitionSpec = {
-                            (fadeIn(appTween(160), initialAlpha = 0f) + slideInVertically(appTween(200)) { it }) togetherWith
-                                (fadeOut(appTween(120)) + slideOutVertically(appTween(160)) { it })
+                            // The page already animates its bottom inset. Do not animate the dock size twice.
+                            ((fadeIn(appTween(125)) + slideInVertically(appTween(180, easing = EnterEasing)) { it }) togetherWith
+                                (fadeOut(appTween(100)) + slideOutVertically(appTween(140, easing = ExitEasing)) { it }))
+                                .using(null)
                         },
                         label = "navigation-mode-transition",
                     ) { useSwipeNavigation ->
-                        if (useSwipeNavigation == true) {
-                            SwipeNavigationHandle(
-                                onOpen = openNavigation,
-                                hasUnread = unreadPages.isNotEmpty(),
-                            )
-                        } else if (useSwipeNavigation == false) {
-                            BottomNavigationDock(
-                                currentPage = if (state.page == AppPage.RKS_TREND) AppPage.HOME else state.page,
-                                onPage = navigate,
-                                onOpenMenu = openNavigation,
-                                unreadPages = unreadPages,
-                                timeRewindMode = state.timeRewindMode,
-                            )
+                        if (useSwipeNavigation != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (useSwipeNavigation) {
+                                SwipeNavigationHandle(
+                                    onOpen = openNavigation,
+                                    hasUnread = unreadPages.isNotEmpty(),
+                                )
+                            } else {
+                                BottomNavigationDock(
+                                    currentPage = if (state.page == AppPage.RKS_TREND) AppPage.HOME else state.page,
+                                    onPage = navigate,
+                                    onOpenMenu = openNavigation,
+                                    unreadPages = unreadPages,
+                                    timeRewindMode = state.timeRewindMode,
+                                )
+                            }
+                            if (TestRelease.enabled) TestFootnote()
                         }
                     }
                 }
@@ -2111,6 +2148,13 @@ internal fun MainShell(
                 confirmButton = { TextButton(onClick = onDismissTimeRewindReminder) { Text("知道了") } })
         }
     }
+}
+
+// Remember only derived scores, never a page, image, or composable.
+internal class RankingIndex(private val records: List<ScoreSnapshotEntry>) {
+    val best by lazy { selectBestCharts(records, records.size) }
+    val perfect by lazy { selectPerfectCharts(records) }
+    val p30 by lazy { calculateP30Rks(records) }
 }
 
 @Composable
@@ -2170,43 +2214,41 @@ private fun PageContent(
     modifier: Modifier,
     onLoadSponsors: suspend () -> List<String>,
     onSponsorHighlightChange: (Boolean) -> Unit,
+    onNewUiChange: (Boolean) -> Unit,
     onStartTimeRewind: () -> Unit = {},
     onExitTimeRewind: () -> Unit = {},
     onRefreshRksHistory: () -> Unit = {},
+    onRetryRksHistory: () -> Unit = onRefreshRksHistory,
     onRksTrendRangeChange: (RksTrendRange) -> Unit = {},
     onDismissNavigationGuide: () -> Unit = {},
 ) {
     val pageStates = rememberSaveableStateHolder()
+    val rankings = remember(state.snapshot?.scoreRecords) { RankingIndex(state.snapshot?.scoreRecords.orEmpty()) }
+    val songIndex = remember(state.constantTableEntries) { SongIndex(state.constantTableEntries) }
     Box(modifier.fillMaxSize()) {
-        AnimatedContent(
+        PageTransition(
             targetState = state.page,
-            transitionSpec = {
-                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                (fadeIn(appTween(if (state.useSwipeNavigation) 130 else 180)) +
-                    slideInHorizontally(appTween(if (state.useSwipeNavigation) 160 else 240)) { direction * it / 20 }) togetherWith
-                    (fadeOut(appTween(if (state.useSwipeNavigation) 90 else 120)) +
-                        slideOutHorizontally(appTween(if (state.useSwipeNavigation) 130 else 180)) { -direction * it / 24 })
-            },
-            label = "page-transition",
+            compact = state.useSwipeNavigation,
+            direction = { from, to -> to.ordinal.compareTo(from.ordinal) },
         ) { page ->
             pageStates.SaveableStateProvider("${state.timeRewindMode}:${page.name}") {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Box(Modifier.widthIn(max = AppContentMaxWidth).fillMaxSize()) {
                     when (page) {
-                AppPage.HOME -> HomePage(state, onRefresh, onOpenImage = { onPage(AppPage.IMAGE) },
+                AppPage.HOME -> HomePage(state, rankings, onRefresh, onOpenImage = { onPage(AppPage.IMAGE) },
                     onOpenRksTrend = { onPage(AppPage.RKS_TREND) },
                     onDismissNavigationGuide = onDismissNavigationGuide)
                 AppPage.RKS_TREND -> RksTrendPage(state, onBack = { onPage(AppPage.HOME) },
-                    onRefresh = onRefreshRksHistory, onRangeChange = onRksTrendRangeChange)
-                AppPage.B30 -> B30Page(state, onRefresh, onOpenImagePage = { onPage(AppPage.IMAGE) })
+                    onRefresh = onRefreshRksHistory, onRangeChange = onRksTrendRangeChange, onRetry = onRetryRksHistory)
+                AppPage.B30 -> B30Page(state, rankings, onRefresh, onOpenImagePage = { onPage(AppPage.IMAGE) })
                 AppPage.SONG -> UnifiedSongPage(
-                    state = state,
+                    state = state, index = songIndex,
                     onOpenSong = onOpenConstantSong,
                     onEnsureSongImage = onEnsureSongImage,
                     onGenerateSongImage = onGenerateSongImage,
                 )
                 AppPage.CONSTANT_TABLE -> UnifiedSongPage(
-                    state = state,
+                    state = state, index = songIndex,
                     onOpenSong = onOpenConstantSong,
                     onEnsureSongImage = onEnsureSongImage,
                     onGenerateSongImage = onGenerateSongImage,
@@ -2263,6 +2305,7 @@ private fun PageContent(
                     onRefreshAnnouncements = onRefreshAnnouncements,
                     onLoadSponsors = onLoadSponsors,
                     onSponsorHighlightChange = onSponsorHighlightChange,
+                    onNewUiChange = onNewUiChange,
                     onRevealSessionToken = onRevealSessionToken,
                     onHideSessionToken = onHideSessionToken,
                     onLogout = onLogout,
@@ -2286,7 +2329,14 @@ private fun PageContent(
 }
 
 @Composable
-private fun BottomNavigationDock(
+internal fun TestFootnote() {
+    Text("测试版本，不代表最终表现。", modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        color = AppTextMuted, fontSize = 10.sp, lineHeight = 14.sp,
+        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, textAlign = TextAlign.Center)
+}
+
+@Composable
+internal fun BottomNavigationDock(
     currentPage: AppPage,
     onPage: (AppPage) -> Unit,
     onOpenMenu: () -> Unit,
@@ -2335,24 +2385,18 @@ private fun BottomNavigationItem(
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = appSpring(dampingRatio = .9f, stiffness = 650f),
-        label = "bottom-nav-scale",
-    )
     val itemBackground by animateColorAsState(
         if (selected) AppAccent.copy(alpha = .065f) else Color.Transparent,
-        appTween(180), label = "bottom-nav-background",
+        appTween(145), label = "bottom-nav-background",
     )
     val itemTint by animateColorAsState(
         if (selected) AppAccent else AppTextMuted,
-        appTween(180), label = "bottom-nav-tint",
+        appTween(145), label = "bottom-nav-tint",
     )
     Column(
         modifier
             .height(50.dp)
             .appPressMotion(interactionSource, pressedScale = .96f)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(13.dp))
             .background(itemBackground)
             .clickable(
@@ -2437,6 +2481,19 @@ private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit, onLoadNext
             )
             else -> {
                 val listState = rememberLazyListState()
+                val context = LocalContext.current
+                LaunchedEffect(listState, leaderboard.entries, state.isOffline) {
+                    if (state.isOffline) return@LaunchedEffect
+                    snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+                        .distinctUntilChanged().conflate().collect { last ->
+                            // Two header rows precede the first player. Stay one screen ahead.
+                            val first = ((last ?: return@collect) - 1).coerceIn(0, leaderboard.entries.size)
+                            val end = (first + 8).coerceAtMost(leaderboard.entries.size)
+                            val avatars = leaderboard.entries.subList(first, end)
+                                .mapNotNull { it.avatar.validAvatarName() }.distinct()
+                            prefetchImages(context, avatars) { avatarImageRequest(context, it) }
+                        }
+                }
                 val coroutineScope = rememberCoroutineScope()
                 var pendingRank by rememberSaveable { mutableIntStateOf(0) }
                 val showScrollToTop by remember {
@@ -2494,13 +2551,8 @@ private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit, onLoadNext
                             CurrentPlayerRankCard(leaderboard.playerProfile, leaderboard.me, scrollToOwn)
                         }
                         item(key = "leaderboard-title") {
-                            Text(
-                                "排名",
-                                color = AppAccent,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 7.dp, bottom = 1.dp),
-                            )
+                            Text("排名", color = AppAccent, fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp, bottom = 1.dp))
                         }
                         if (leaderboard.entries.isEmpty()) {
                             item(key = "leaderboard-empty") {
@@ -2515,7 +2567,9 @@ private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit, onLoadNext
                             itemsIndexed(
                                 leaderboard.entries,
                                 key = { _, entry -> "rank-${entry.rank}-${entry.user}" },
-                            ) { _, entry -> LeaderboardRow(entry) }
+                            ) { index, entry ->
+                                LeaderboardRow(entry, canReport = index != ownEntryIndex && state.isLoggedIn && !state.isOffline)
+                            }
                         }
                         if (leaderboard.hasMore && (state.isLeaderboardPageLoading || state.leaderboardPageError != null)) {
                             item(key = "leaderboard-page-status") {
@@ -2538,7 +2592,7 @@ private fun LeaderboardPage(state: AppUiState, onRefresh: () -> Unit, onLoadNext
                         androidx.compose.material3.SmallFloatingActionButton(
                             onClick = { coroutineScope.launch { listState.animateScrollToItem(0) } },
                             containerColor = AppAccent,
-                            contentColor = Color.White,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                         ) {
                             Icon(Icons.Default.KeyboardArrowUp, "回到排行榜顶部")
                         }
@@ -2588,38 +2642,41 @@ private fun CurrentPlayerRankCard(
 }
 
 @Composable
-private fun LeaderboardRow(entry: LeaderboardEntry) {
-    val displayName = entry.nickname?.takeIf(String::isNotBlank)
-        ?: entry.alias?.takeIf(String::isNotBlank)
-        ?: "Phigros Player"
+private fun LeaderboardRow(entry: LeaderboardEntry, canReport: Boolean) {
+    val displayName = entry.reportName
+    val haptics = LocalHapticFeedback.current
+    val report = rememberUpdatedState { FeedbackNavigation.report.value = entry }
+    val gesture = if (canReport && entry.user.isNotBlank()) {
+        Modifier.semantics {
+            onLongClick("举报异常成绩") { report.value(); true }
+        }.pointerInput(entry.user) {
+            detectTapGestures(onLongPress = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                report.value()
+            })
+        }
+    } else Modifier
     Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().then(gesture).padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.width(52.dp).height(38.dp).clip(RoundedCornerShape(9.dp))
+                Modifier.widthIn(min = 52.dp).heightIn(min = 38.dp).clip(RoundedCornerShape(9.dp))
                     .background(if (entry.rank <= 3) AppAccent.copy(alpha = .18f) else AppSurfaceRaised),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    "#${entry.rank}",
-                    color = if (entry.rank <= 3) AppAccent else AppTextMuted,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip,
-                )
+                Text("#" + entry.rank, color = if (entry.rank <= 3) AppAccent else AppTextMuted,
+                    fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.width(10.dp))
             PlayerAvatar(entry.avatar, displayName, 42.dp)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 SponsorNickname(displayName, entry.sponsorHighlight, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    challengeModeLabel(entry.challengeModeRank)?.let {
-                        Text("课题 $it", color = AppAccent, fontSize = 10.sp)
-                    }
+                challengeModeLabel(entry.challengeModeRank)?.let {
+                    Text("课题 $it", color = AppAccent, fontSize = 10.sp)
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("%.4f".format(entry.score), color = AppAccent, fontWeight = FontWeight.Black)
+                Text("%.4f".format(Locale.US, entry.score), color = AppAccent, fontWeight = FontWeight.Black)
                 Text("RKS", color = AppTextMuted, fontSize = 9.sp)
             }
         }
@@ -2627,7 +2684,7 @@ private fun LeaderboardRow(entry: LeaderboardEntry) {
 }
 
 @Composable
-private fun PlayerAvatar(avatar: String?, playerName: String, size: androidx.compose.ui.unit.Dp) {
+internal fun PlayerAvatar(avatar: String?, playerName: String, size: androidx.compose.ui.unit.Dp) {
     val normalizedAvatar = avatar.validAvatarName()
     Box(
         Modifier.size(size).clip(RoundedCornerShape(12.dp)).background(AppSurfaceRaised),
@@ -2636,7 +2693,7 @@ private fun PlayerAvatar(avatar: String?, playerName: String, size: androidx.com
         Icon(Icons.Default.Person, playerName, tint = AppTextMuted, modifier = Modifier.size(size * .52f))
         normalizedAvatar?.let {
             AsyncImage(
-                model = avatarImageRequest(LocalContext.current, it),
+                model = rememberedAvatarRequest(it),
                 contentDescription = "$playerName 的头像",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -2660,7 +2717,7 @@ private fun WidePlayerAvatar(
         Icon(Icons.Default.Person, playerName, tint = AppTextMuted, modifier = Modifier.size(height * .5f))
         normalizedAvatar?.let {
             AsyncImage(
-                model = avatarImageRequest(LocalContext.current, it),
+                model = rememberedAvatarRequest(it),
                 contentDescription = "$playerName 的头像",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -2690,35 +2747,46 @@ internal fun PageHeader(
     subtitleContent: (@Composable () -> Unit)? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
+    val modern = LocalNewUi.current
     Row(
-        Modifier.fillMaxWidth().padding(start = AppPageHorizontalPadding, end = AppPageHorizontalPadding, top = 20.dp, bottom = 18.dp),
+        Modifier.fillMaxWidth().padding(start = AppPageHorizontalPadding, end = AppPageHorizontalPadding,
+            top = if (modern) 16.dp else 20.dp, bottom = if (modern) 16.dp else 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium)
+            Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
             if (subtitleContent != null) Box(Modifier.padding(top = 5.dp)) { subtitleContent() }
-            else subtitle?.let { Text(it, color = AppTextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
+            else subtitle?.let { Text(it, color = AppTextMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = if (modern) 2.dp else 5.dp)) }
         }
         action?.invoke()
     }
 }
 
 @Composable
-private fun HomePage(state: AppUiState, onRefresh: () -> Unit, onOpenImage: () -> Unit,
+private fun HomePage(state: AppUiState, rankings: RankingIndex, onRefresh: () -> Unit, onOpenImage: () -> Unit,
     onOpenRksTrend: () -> Unit, onDismissNavigationGuide: () -> Unit) {
     val snapshot = state.snapshot
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        PageHeader("概览", if (state.isOffline) "离线缓存" else "TapTap · 大陆版") {
-            IconButton(onClick = onRefresh, enabled = !state.isLoading) {
-                RefreshIcon(state.isLoading)
+    // Both appearance modes share the release overview. Only compose visible score cards.
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp)) {
+        item("header") {
+            CompositionLocalProvider(LocalNewUi provides false) {
+                PageHeader("概览", if (state.isOffline) "离线缓存" else "TapTap · 大陆版") {
+                    IconButton(onClick = onRefresh, enabled = !state.isLoading) { RefreshIcon(state.isLoading) }
+                }
             }
         }
-        Column(Modifier.padding(horizontal = AppPageHorizontalPadding), verticalArrangement = Arrangement.spacedBy(AppSectionSpacing)) {
-            if (snapshot == null) {
-                EmptyState("暂无成绩", "刷新后显示最新存档", onRefresh)
-            } else {
-                PlayerOverviewPanel(snapshot, state.isOffline, state.rksDelta, state.rksDeltaEvent, state.timeRewindMode, state.rksAnimationFrom, state.p30AnimationFrom,
-                    onOpenRksTrend = onOpenRksTrend, showRksTrendGuide = state.showRksTrendGuide)
+        if (snapshot == null) {
+            item("empty") {
+                Box(Modifier.padding(horizontal = AppPageHorizontalPadding)) {
+                    EmptyState("暂无成绩", "刷新后显示最新存档", onRefresh)
+                }
+            }
+            return@LazyColumn
+        }
+        item("profile") {
+            Column(Modifier.padding(horizontal = AppPageHorizontalPadding), verticalArrangement = Arrangement.spacedBy(AppSectionSpacing)) {
+                ClassicPlayerOverviewPanel(snapshot, state.isOffline, state.rksDelta, state.rksDeltaEvent,
+                    state.timeRewindMode, state.rksAnimationFrom, state.p30AnimationFrom, onOpenRksTrend, state.showRksTrendGuide, rankings)
                 if (state.showNavigationGuide && !state.timeRewindMode) {
                     Surface(shape = RoundedCornerShape(14.dp), color = AppSurface) {
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2729,8 +2797,29 @@ private fun HomePage(state: AppUiState, onRefresh: () -> Unit, onOpenImage: () -
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                UpdatedScoresOverview(snapshot)
-                GradeOverview(snapshot)
+            }
+        }
+        if (snapshot.hasUpdateComparison) {
+            item("update-title") {
+                Column(Modifier.padding(horizontal = AppPageHorizontalPadding).padding(top = AppSectionSpacing),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    UpdatedScoresHeader(snapshot.updatedScores.size)
+                }
+            }
+            itemsIndexed(snapshot.updatedScores, key = { index, score -> "score:$index:${score.songId}:${score.difficulty}" },
+                contentType = { _, _ -> "updated-score" }) { _, score ->
+                Box(Modifier.padding(horizontal = AppPageHorizontalPadding).padding(top = 9.dp)) {
+                    UpdatedScoreRow(score)
+                }
+            }
+        }
+        item("grades") {
+            Box(Modifier.padding(horizontal = AppPageHorizontalPadding).padding(top = AppSectionSpacing)) {
+                ClassicGradeOverview(snapshot)
+            }
+        }
+        item("image") {
+            Box(Modifier.padding(horizontal = AppPageHorizontalPadding).padding(top = AppSectionSpacing)) {
                 HomeB30ImageSection(
                     label = bRankingLabel(state.timeRewindMode),
                     image = state.imageFile,
@@ -2740,7 +2829,6 @@ private fun HomePage(state: AppUiState, onRefresh: () -> Unit, onOpenImage: () -
                     p30ElapsedSeconds = state.p30ImageGenerationElapsedSeconds,
                     onOpenImage = onOpenImage,
                 )
-                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -2806,146 +2894,111 @@ private fun HomeB30ImageSection(
 }
 
 @Composable
-private fun UpdatedScoresOverview(snapshot: B30Snapshot) {
-    AnimatedVisibility(
-        visible = snapshot.hasUpdateComparison,
-        enter = fadeIn(appTween(320)) + expandVertically(appTween(420)),
-        exit = fadeOut(appTween(180)) + shrinkVertically(appTween(260)),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().animateContentSize(appTween(420)),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+private fun UpdatedScoresHeader(count: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.History, null, tint = AppAccent, modifier = Modifier.size(21.dp))
+        AnimatedContent(
+            targetState = count,
+            transitionSpec = {
+                (fadeIn(appTween(260)) + slideInVertically(appTween(300)) { it / 2 }) togetherWith
+                    (fadeOut(appTween(160)) + slideOutVertically(appTween(180)) { -it / 2 })
+            },
+            label = "updated-score-count",
+        ) { count ->
+            Text(
+                if (count == 0) "未发现新的成绩" else "更新了${count}份成绩",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+    }
+    if (count == 0) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = AppSurface),
+            shape = RoundedCornerShape(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.History, null, tint = AppAccent, modifier = Modifier.size(21.dp))
-                AnimatedContent(
-                    targetState = snapshot.updatedScores.size,
-                    transitionSpec = {
-                        (fadeIn(appTween(260)) + slideInVertically(appTween(300)) { it / 2 }) togetherWith
-                            (fadeOut(appTween(160)) + slideOutVertically(appTween(180)) { -it / 2 })
-                    },
-                    label = "updated-score-count",
-                ) { count ->
-                    Text(
-                        if (count == 0) "未发现新的成绩" else "更新了${count}份成绩",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
-            }
-            if (snapshot.updatedScores.isEmpty()) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = AppSurface),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text(
-                        "本次读取的存档与上次一致。",
-                        color = AppTextMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    )
-                }
-            } else {
-                snapshot.updatedScores.forEachIndexed { index, score ->
-                    UpdatedScoreRow(score, index)
-                }
-            }
+            Text(
+                "本次读取的存档与上次一致。",
+                color = AppTextMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            )
         }
     }
 }
 
 @Composable
-private fun UpdatedScoreRow(score: ScoreSnapshotEntry, index: Int) {
-    var useFallbackArtwork by remember(score.songId) { mutableStateOf(false) }
-    var visible by remember(
-        score.songId,
-        score.difficulty,
-        score.score,
-        score.accuracy,
-        score.isFullCombo,
-    ) { mutableStateOf(false) }
-    LaunchedEffect(score.songId, score.difficulty, score.score, score.accuracy, score.isFullCombo) {
-        delay(index.coerceAtMost(8) * 55L)
-        visible = true
-    }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(appTween(320)) + slideInHorizontally(appTween(420)) { it / 5 },
-        exit = fadeOut(appTween(160)) + slideOutHorizontally(appTween(220)) { -it / 6 },
-    ) {
-        Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(11.dp)) {
-            Box(Modifier.fillMaxWidth()) {
-                AsyncImage(
-                    model = lowArtworkRequest(
-                        LocalContext.current,
-                        score.songId,
-                        if (useFallbackArtwork) fallbackIllustrationUrl(score.songId)
-                        else illustrationUrl(score.songId),
+private fun UpdatedScoreRow(score: ScoreSnapshotEntry) {
+    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(11.dp)) {
+        Box(Modifier.fillMaxWidth()) {
+            AsyncImage(
+                model = lowArtworkRequest(
+                    LocalContext.current,
+                    score.songId,
+                    illustrationUrl(score.songId),
+                ),
+                contentDescription = "${score.songName} 曲绘",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize().background(AppSurfaceRaised),
+            )
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.horizontalGradient(
+                        0f to AppSurface,
+                        .48f to AppSurface,
+                        .76f to AppSurface.copy(alpha = .82f),
+                        1f to AppSurface.copy(alpha = .08f),
                     ),
-                    contentDescription = "${score.songName} 曲绘",
-                    contentScale = ContentScale.Crop,
-                    onError = { if (!useFallbackArtwork) useFallbackArtwork = true },
-                    modifier = Modifier.matchParentSize().background(AppSurfaceRaised),
-                )
-                Box(
-                    Modifier.matchParentSize().background(
-                        Brush.horizontalGradient(
-                            0f to AppSurface,
-                            .48f to AppSurface,
-                            .76f to AppSurface.copy(alpha = .82f),
-                            1f to AppSurface.copy(alpha = .08f),
-                        ),
-                    ),
-                )
-                BoxWithConstraints(Modifier.fillMaxWidth(.78f).padding(14.dp)) {
-                    val compact = maxWidth < 330.dp
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text(
-                            score.songName,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(top = 5.dp),
+                ),
+            )
+            BoxWithConstraints(Modifier.fillMaxWidth(.78f).padding(14.dp)) {
+                val compact = maxWidth < 330.dp
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        score.songName,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 5.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(difficultyColor(score.difficulty).copy(alpha = .18f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
                         ) {
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(difficultyColor(score.difficulty).copy(alpha = .18f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    score.difficulty,
-                                    color = difficultyColor(score.difficulty),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                )
-                            }
                             Text(
-                                scoreUpdateText(score),
-                                fontSize = if (compact) 15.sp else 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(start = 8.dp),
+                                score.difficulty,
+                                color = difficultyColor(score.difficulty),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
                             )
                         }
                         Text(
-                            "${if (score.isFullCombo) "FC · " else ""}定数 ${score.chartConstant?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}",
-                            color = AppTextMuted,
-                            fontSize = 10.sp,
-                            maxLines = 1,
+                            scoreUpdateText(score),
+                            fontSize = if (compact) 15.sp else 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp),
                         )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                "%.4f".format(score.rks),
-                                color = difficultyColor(score.difficulty),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = if (compact) 13.sp else 15.sp,
-                            )
-                            Text("RKS", color = AppTextMuted, fontSize = 9.sp)
-                        }
+                    }
+                    Text(
+                        "${if (score.isFullCombo) "FC · " else ""}定数 ${score.chartConstant?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}",
+                        color = AppTextMuted,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                    )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            "%.4f".format(score.rks),
+                            color = difficultyColor(score.difficulty),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (compact) 13.sp else 15.sp,
+                        )
+                        Text("RKS", color = AppTextMuted, fontSize = 9.sp)
                     }
                 }
             }
@@ -2965,9 +3018,13 @@ internal fun scoreUpdateText(score: ScoreSnapshotEntry): String = buildList {
     }
 }.joinToString(" · ").ifBlank { "成绩已更新" }
 
+internal fun overviewDelta(delta: Double?): String? =
+    delta?.takeIf { it.isFinite() && kotlin.math.abs(it) >= .00005 }
+        ?.let { String.format(Locale.US, "%+.4f", it) }
+
 @Composable
-private fun PlayerOverviewPanel(snapshot: B30Snapshot, offline: Boolean, rksDelta: Double?, rksDeltaEvent: Long, timeRewindMode: Boolean = false, rksFrom: Double? = null, p30From: Double? = null,
-    onOpenRksTrend: () -> Unit = {}, showRksTrendGuide: Boolean = false) {
+private fun ClassicPlayerOverviewPanel(snapshot: B30Snapshot, offline: Boolean, rksDelta: Double?, rksDeltaEvent: Long, timeRewindMode: Boolean = false, rksFrom: Double? = null, p30From: Double? = null,
+    onOpenRksTrend: () -> Unit, showRksTrendGuide: Boolean, rankings: RankingIndex) {
     val profile = snapshot.playerProfile
     val playerName = profile?.nickname?.takeIf(String::isNotBlank) ?: "Phigros Player"
     Column(
@@ -2984,19 +3041,24 @@ private fun PlayerOverviewPanel(snapshot: B30Snapshot, offline: Boolean, rksDelt
         }
         Column {
             Text("Ranking Score", color = AppTextMuted, fontSize = 12.sp)
+            var lastEvent by rememberSaveable { mutableStateOf(0L) }
+            var deltaText by remember { mutableStateOf<String?>(null) }
             var showDelta by remember { mutableStateOf(false) }
-            LaunchedEffect(rksDeltaEvent) {
-                if (rksDeltaEvent > 0 && rksDelta != null) {
+            LaunchedEffect(rksDeltaEvent, rksDelta) {
+                val change = overviewDelta(rksDelta)
+                if (change != null && rksDeltaEvent > lastEvent) {
+                    lastEvent = rksDeltaEvent
+                    deltaText = change
                     showDelta = true
                     delay(2_400)
-                    showDelta = false
                 }
+                showDelta = false
             }
             val rksInteraction = remember { MutableInteractionSource() }
-            Row(Modifier.appPressMotion(rksInteraction)
+            FlowRow(Modifier.appPressMotion(rksInteraction)
                 .clickable(interactionSource = rksInteraction, indication = null, enabled = !timeRewindMode,
                     onClickLabel = "查看 RKS 趋势图", onClick = onOpenRksTrend)
-                .testTag("overview-rks-entry"), verticalAlignment = Alignment.CenterVertically) {
+                .testTag("overview-rks-entry"), itemVerticalAlignment = Alignment.CenterVertically) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.rksTrendGlow(showRksTrendGuide && !timeRewindMode)) {
                         AnimatedRksNumber(snapshot.totalRks, initialValue = rksFrom, animateDecrease = true,
@@ -3012,16 +3074,18 @@ private fun PlayerOverviewPanel(snapshot: B30Snapshot, offline: Boolean, rksDelt
                 }
                 AnimatedVisibility(
                     visible = showDelta,
-                    enter = fadeIn(appTween(220)) + slideInHorizontally(appTween(360)) { it / 2 } + scaleIn(appSpring(), initialScale = .72f),
-                    exit = fadeOut(appTween(260)) + slideOutHorizontally(appTween(320)) { it / 3 } + scaleOut(appTween(280), targetScale = .86f),
+                    enter = fadeIn(appTween(155)) + slideInHorizontally(appTween(210)) { it / 8 },
+                    exit = fadeOut(appTween(145)) + slideOutHorizontally(appTween(160)) { it / 10 },
                 ) {
                     Text(
-                        "RKS ${if ((rksDelta ?: 0.0) >= 0.0) "+" else ""}${String.format(Locale.US, "%.4f", rksDelta ?: 0.0)}",
-                        color = if ((rksDelta ?: 0.0) >= 0.0) AppAccent else MaterialTheme.colorScheme.error,
+                        "RKS ${deltaText.orEmpty()}",
+                        color = if (deltaText?.startsWith("-") == true) MaterialTheme.colorScheme.error else AppAccent,
+                        maxLines = 1,
+                        softWrap = false,
                         fontFamily = AppNumericFont,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 10.dp, top = 10.dp),
+                        modifier = Modifier.padding(start = 10.dp, top = 10.dp).testTag("overview-delta"),
                     )
                 }
             }
@@ -3029,7 +3093,7 @@ private fun PlayerOverviewPanel(snapshot: B30Snapshot, offline: Boolean, rksDelt
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (!timeRewindMode) Column(Modifier.weight(1f)) {
                 Text("P30 RKS", color = AppTextMuted, fontSize = 11.sp)
-                val p30Rks = remember(snapshot.scoreRecords) { calculateP30Rks(snapshot.scoreRecords) }
+                val p30Rks = rankings.p30
                 AnimatedRksNumber(p30Rks, initialValue = p30From, animateDecrease = true,
                     fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Medium)
             }
@@ -3042,6 +3106,121 @@ private fun PlayerOverviewPanel(snapshot: B30Snapshot, offline: Boolean, rksDelt
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = .5.dp)
         Text(formatSaveUpdatedAt(snapshot.saveUpdatedAt, snapshot.cachedAtEpochMs) + " 更新",
             color = AppTextMuted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun ClassicGradeOverview(snapshot: B30Snapshot) {
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    val total = remember(snapshot) { gradeSummary(snapshot) }
+    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(18.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("成绩统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (!expanded) {
+                        Text(
+                            "C ${total.clear} · FC ${total.fullCombo} · AP ${total.allPerfect}",
+                            color = AppTextMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                }
+                val angle by animateFloatAsState(if (expanded) 180f else 0f, appTween(180), label = "grade-chevron")
+                Icon(
+                    Icons.Default.ExpandMore,
+                    modifier = Modifier.graphicsLayer { rotationZ = angle },
+                    contentDescription = if (expanded) "折叠成绩统计" else "展开成绩统计",
+                    tint = AppAccent,
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(appTween(155)) + expandVertically(appTween(220), expandFrom = Alignment.Top),
+                exit = fadeOut(appTween(110)) + shrinkVertically(appTween(165), shrinkTowards = Alignment.Top),
+            ) {
+                Column {
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ClassicGradeMetric("Clear", total.clear, Modifier.weight(1f))
+                        ClassicGradeMetric("FC", total.fullCombo, Modifier.weight(1f))
+                        ClassicGradeMetric("AP", total.allPerfect, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = AppSurfaceRaised)
+                    listOf("EZ", "HD", "IN", "AT").forEach { difficulty ->
+                        val summary = remember(snapshot, difficulty) { gradeSummary(snapshot, difficulty) }
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                difficulty,
+                                color = difficultyColor(difficulty),
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.width(34.dp),
+                            )
+                            ClassicDifficultyGradeCount("C", summary.clear, Modifier.weight(1f))
+                            ClassicDifficultyGradeCount("FC", summary.fullCombo, Modifier.weight(1f))
+                            ClassicDifficultyGradeCount("AP", summary.allPerfect, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClassicDifficultyGradeCount(label: String, count: Int, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.Center) {
+        Text("$label ", fontSize = 12.sp)
+        Text(count.toString(), color = AppAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun ClassicGradeMetric(label: String, count: Int, modifier: Modifier = Modifier) {
+    Column(
+        modifier.padding(vertical = 11.dp, horizontal = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(count.toString(), color = AppAccent, fontSize = 22.sp, fontWeight = FontWeight.Black)
+        Text(label, color = AppTextMuted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun ClassicB30Row(item: B30Item) {
+    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = MaterialTheme.shapes.medium) {
+        Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.width(25.dp).height(40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("${item.position}", fontWeight = FontWeight.Medium, color = AppTextMuted)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(item.songName, fontWeight = FontWeight.Bold)
+                Text(
+                    "${item.difficulty} ${item.chartConstant?.let { "%.1f".format(it) } ?: "--"}  ·  ${"%,d".format(item.score)}",
+                    color = AppTextMuted,
+                    fontSize = 12.sp,
+                )
+                Text("ACC ${"%.4f".format(item.accuracy)}%${if (item.score == 1_000_000) "  ·  AP" else if (item.isFullCombo) "  ·  FC" else ""}", fontSize = 12.sp)
+                pushAccLabel(item.pushAcc, item.pushAccHint)?.let {
+                    Text(it, color = difficultyColor(item.difficulty), fontSize = 10.sp)
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("%.4f".format(item.rks), color = AppAccent, fontWeight = FontWeight.Bold)
+                Text("RKS", color = AppTextMuted, fontSize = 10.sp)
+            }
+        }
     }
 }
 
@@ -3115,76 +3294,13 @@ private fun QuickAction(
 }
 
 @Composable
-private fun GradeOverview(snapshot: B30Snapshot) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    val total = gradeSummary(snapshot)
-    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(18.dp)) {
-            Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("成绩统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    if (!expanded) {
-                        Text(
-                            "C ${total.clear} · FC ${total.fullCombo} · AP ${total.allPerfect}",
-                            color = AppTextMuted,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                }
-                Icon(
-                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "折叠成绩统计" else "展开成绩统计",
-                    tint = AppAccent,
-                )
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = fadeIn(appTween(260)) + expandVertically(appTween(360)),
-                exit = fadeOut(appTween(160)) + shrinkVertically(appTween(260)),
-            ) {
-                Column {
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GradeMetric("Clear", total.clear, Modifier.weight(1f))
-                        GradeMetric("FC", total.fullCombo, Modifier.weight(1f))
-                        GradeMetric("AP", total.allPerfect, Modifier.weight(1f))
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = AppSurfaceRaised)
-                    listOf("EZ", "HD", "IN", "AT").forEach { difficulty ->
-                        val summary = gradeSummary(snapshot, difficulty)
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                difficulty,
-                                color = difficultyColor(difficulty),
-                                fontWeight = FontWeight.Black,
-                                modifier = Modifier.width(34.dp),
-                            )
-                            DifficultyGradeCount("C", summary.clear, Modifier.weight(1f))
-                            DifficultyGradeCount("FC", summary.fullCombo, Modifier.weight(1f))
-                            DifficultyGradeCount("AP", summary.allPerfect, Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
+internal fun difficultyInk(level: String): Color =
+    if (AppSurface.luminance() < .5f) difficultyColor(level) else when (level) {
+        "EZ" -> Color(0xFF18754A)
+        "HD" -> Color(0xFF2763BA)
+        "IN" -> Color(0xFFC53344)
+        else -> Color(0xFF292D39)
     }
-}
-
-@Composable
-private fun DifficultyGradeCount(label: String, count: Int, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.Center) {
-        Text("$label ", fontSize = 12.sp)
-        Text(count.toString(), color = AppAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    }
-}
 
 private data class GradeSummary(val clear: Int, val fullCombo: Int, val allPerfect: Int)
 
@@ -3208,18 +3324,7 @@ private fun gradeSummary(snapshot: B30Snapshot, difficulty: String? = null): Gra
 }
 
 @Composable
-private fun GradeMetric(label: String, count: Int, modifier: Modifier = Modifier) {
-    Column(
-        modifier.padding(vertical = 11.dp, horizontal = 5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(count.toString(), color = AppAccent, fontSize = 22.sp, fontWeight = FontWeight.Black)
-        Text(label, color = AppTextMuted, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: () -> Unit) {
+private fun B30Page(state: AppUiState, rankings: RankingIndex, onRefresh: () -> Unit, onOpenImagePage: () -> Unit) {
     val snapshot = state.snapshot
     var selectedTab by rememberSaveable(state.timeRewindMode) { mutableStateOf(0) }
     var bestNText by rememberSaveable { mutableStateOf("30") }
@@ -3230,7 +3335,9 @@ private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: (
             snapshot?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("RKS ", color = AppTextMuted, fontSize = 12.sp)
-                    AnimatedRksNumber(it.totalRks, color = AppTextMuted, fontSize = 12.sp)
+                    if (state.newUiEnabled) {
+                        Text(remember(it.totalRks) { "%.4f".format(Locale.US, it.totalRks) }, color = AppTextMuted, fontSize = 12.sp)
+                    } else AnimatedRksNumber(it.totalRks, color = AppTextMuted, fontSize = 12.sp)
                 }
             }
         }) {
@@ -3245,7 +3352,7 @@ private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: (
             val tabStepPx = with(LocalDensity.current) { (tabWidth + tabGap).toPx() }
             val indicatorPosition by animateFloatAsState(
                 targetValue = selectedTab.toFloat(),
-                animationSpec = appTween(160),
+                animationSpec = appTween(190, easing = EnterEasing),
                 label = "ranking-tab-position",
             )
             // One indicator avoids overlapping outgoing/incoming selection fills.
@@ -3268,14 +3375,19 @@ private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: (
                         appTween(120), label = "ranking-tab-label",
                     )
                     Box(
-                        Modifier.weight(1f).heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                        Modifier.weight(1f).heightIn(min = 48.dp)
+                            .clip(MaterialTheme.shapes.small)
                             .selectable(
                                 selected = selected,
                                 interactionSource = interactionSource,
                                 indication = null,
                                 role = androidx.compose.ui.semantics.Role.Tab,
-                                onClick = { selectedTab = index },
+                                onClick = {
+                                    if (index != selectedTab) {
+                                        listState.requestScrollToItem(0)
+                                        selectedTab = index
+                                    }
+                                },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -3300,30 +3412,21 @@ private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: (
             ),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (state.timeRewindMode) "查看 B19 图片" else "查看图片BP30", fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(19.dp))
-            }
+            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (state.timeRewindMode) "查看 B19 图片" else "查看图片BP30", fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(19.dp))
         }
         if (snapshot == null) {
             EmptyState("暂无成绩", "刷新后显示最新存档", onRefresh)
         } else {
             val requestedN = bestNText.toIntOrNull()?.coerceAtLeast(0) ?: 0
-            val bestCharts = remember(snapshot.scoreRecords, requestedN, state.timeRewindMode) {
-                if (state.timeRewindMode) emptyList() else selectBestCharts(snapshot.scoreRecords, requestedN)
-            }
-            val perfectCharts = remember(snapshot.scoreRecords, state.timeRewindMode) {
-                if (state.timeRewindMode) emptyList() else selectPerfectCharts(snapshot.scoreRecords)
-            }
-            LaunchedEffect(selectedTab) { listState.scrollToItem(0) }
-            Box(Modifier.weight(1f)) {
+            val bestCharts = if (selectedTab == 1 && !state.timeRewindMode) {
+                remember(rankings, requestedN) { rankings.best.take(requestedN) }
+            } else emptyList()
+            val perfectCharts = if (selectedTab == 2 && !state.timeRewindMode) rankings.perfect else emptyList()
+            Box(Modifier.weight(1f).tabContentMotion(selectedTab)) {
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = AppPageHorizontalPadding, end = AppPageHorizontalPadding,
@@ -3357,7 +3460,7 @@ private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: (
                             }
                         }
                         2 -> {
-                            item { P30RksSummary(calculateP30Rks(snapshot.scoreRecords)) }
+                            item { P30RksSummary(rankings.p30) }
                             if (perfectCharts.isEmpty()) {
                                 item { Text("暂无 All Perfect 谱面", color = AppTextMuted, modifier = Modifier.padding(16.dp)) }
                             }
@@ -3371,7 +3474,7 @@ private fun B30Page(state: AppUiState, onRefresh: () -> Unit, onOpenImagePage: (
                         }
                     }
                 }
-                if (listState.firstVisibleItemIndex > 3) {
+                if (remember(listState) { androidx.compose.runtime.derivedStateOf { listState.firstVisibleItemIndex > 3 } }.value) {
                     FilledTonalButton(
                         onClick = { scope.launch { listState.animateScrollToItem(0) } },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
@@ -3464,70 +3567,94 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun B30Row(item: B30Item) {
-    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.width(25.dp).height(40.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("${item.position}", fontWeight = FontWeight.Medium, color = AppTextMuted)
-            }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(item.songName, fontWeight = FontWeight.Bold)
-                Text(
-                    "${item.difficulty} ${item.chartConstant?.let { "%.1f".format(it) } ?: "--"}  ·  ${"%,d".format(item.score)}",
-                    color = AppTextMuted,
-                    fontSize = 12.sp,
-                )
-                Text("ACC ${"%.4f".format(item.accuracy)}%${if (item.score == 1_000_000) "  ·  AP" else if (item.isFullCombo) "  ·  FC" else ""}", fontSize = 12.sp)
-                pushAccLabel(item.pushAcc, item.pushAccHint)?.let {
-                    Text(it, color = difficultyColor(item.difficulty), fontSize = 10.sp)
-                }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("%.4f".format(item.rks), color = AppAccent, fontWeight = FontWeight.Bold)
-                Text("RKS", color = AppTextMuted, fontSize = 10.sp)
+internal fun B30Row(item: B30Item) {
+    if (!LocalNewUi.current) return ClassicB30Row(item)
+    val context = LocalContext.current
+    val request = remember(context, item.songId) {
+        lowArtworkRequest(context, item.songId, illustrationUrl(item.songId))
+    }
+    androidx.compose.runtime.key(request) {
+        val painter = rememberAsyncImagePainter(request, contentScale = ContentScale.Crop)
+        val artwork = (painter.state as? AsyncImagePainter.State.Success)?.painter
+        AnimatedContent(
+            targetState = artwork,
+            transitionSpec = {
+                fadeIn(appTween(300, easing = EnterEasing)) togetherWith fadeOut(appTween(210))
+            },
+            label = "b30-artwork",
+        ) { ready ->
+            if (ready == null) {
+                ClassicB30Row(item)
+            } else {
+                ArtworkB30Row(item, ready, Modifier.animateEnterExit(
+                    enter = slideInHorizontally(appTween(360, easing = EnterEasing)) { width -> -width },
+                    exit = androidx.compose.animation.ExitTransition.None,
+                ))
             }
         }
     }
 }
 
 @Composable
-private fun SnapshotRankingRow(position: Int, item: ScoreSnapshotEntry, showPushTarget: Boolean = false) {
-    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(10.dp)) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.width(25.dp).height(40.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(position.toString(), fontWeight = FontWeight.Medium, color = AppTextMuted)
-            }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(item.songName, fontWeight = FontWeight.Bold)
-                Text(
-                    "${item.difficulty} ${item.chartConstant?.let { "%.1f".format(it) } ?: "--"}  ·  ${"%,d".format(item.score)}",
-                    color = AppTextMuted,
-                    fontSize = 12.sp,
-                )
-                val status = when {
-                    item.score == 1_000_000 -> "  ·  AP"
-                    item.isFullCombo -> "  ·  FC"
-                    else -> ""
+private fun ArtworkB30Row(item: B30Item, artwork: androidx.compose.ui.graphics.painter.Painter, artModifier: Modifier) {
+    val ink = difficultyInk(item.difficulty)
+    val status = when {
+        item.score == 1_000_000 -> "AP"
+        item.isFullCombo -> "FC"
+        else -> ""
+    }
+    val constant = item.chartConstant?.let { "%.1f".format(Locale.US, it) } ?: "--"
+    Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = MaterialTheme.shapes.medium) {
+        Box(Modifier.fillMaxWidth()) {
+            Box(Modifier.matchParentSize()) {
+                Box(artModifier.fillMaxHeight().fillMaxWidth(.23f).clip(ScoreArtShape)) {
+                    Image(artwork, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize())
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0xE6101729)))))
+                    Text("#" + item.position, Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 9.dp),
+                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
-                Text("ACC ${"%.4f".format(item.accuracy)}%$status", fontSize = 12.sp)
-                if (showPushTarget) {
-                    pushAccLabel(item.pushAcc, item.pushAccHint)?.let {
-                        Text(it, color = difficultyColor(item.difficulty), fontSize = 10.sp)
+            }
+            Column(Modifier.fillMaxWidth(.77f).align(Alignment.CenterEnd)
+                .padding(start = 8.dp, end = 13.dp, top = 11.dp, bottom = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(item.songName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.difficulty + " " + constant + "  ·  " + "%,d".format(Locale.US, item.score),
+                            color = ink, style = MaterialTheme.typography.labelMedium)
+                        Text("ACC %.4f%%".format(Locale.US, item.accuracy) + if (status.isEmpty()) "" else "  ·  $status",
+                            color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("%.4f".format(Locale.US, item.rks), style = MaterialTheme.typography.titleMedium, color = AppAccent)
+                        Text("RKS", color = AppTextMuted, style = MaterialTheme.typography.labelSmall)
                     }
                 }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("%.4f".format(item.rks), color = AppAccent, fontWeight = FontWeight.Bold)
-                Text("RKS", color = AppTextMuted, fontSize = 10.sp)
+                pushAccLabel(item.pushAcc, item.pushAccHint)?.let {
+                    Text(it, color = ink, style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
+}
+
+internal val ScoreArtShape = androidx.compose.foundation.shape.GenericShape { size, _ ->
+    lineTo(size.width, 0f)
+    lineTo(size.width * .83f, size.height)
+    lineTo(0f, size.height)
+    close()
+}
+
+@Composable
+private fun SnapshotRankingRow(position: Int, item: ScoreSnapshotEntry, showPushTarget: Boolean = false) {
+    B30Row(B30Item(
+        position = position, section = "BEST", songId = item.songId, songName = item.songName,
+        difficulty = item.difficulty, chartConstant = item.chartConstant, score = item.score,
+        accuracy = item.accuracy, rks = item.rks, isFullCombo = item.isFullCombo,
+        pushAcc = item.pushAcc.takeIf { showPushTarget }, pushAccHint = item.pushAccHint.takeIf { showPushTarget },
+    ))
 }
 
 @Composable
@@ -3637,11 +3764,7 @@ private fun ConstantTablePage(
                         items = rows,
                         key = { _, row -> row.key },
                     ) { index, row ->
-                        AnimatedConstantTableRow(
-                            animationKey = ((selectedLevel ?: 0) shl 4) or selectedDifficultyMask,
-                            rowIndex = index,
-                            rowKey = row.key,
-                        ) {
+                        ListEntryMotion(index) {
                             when (row) {
                                 is ConstantTableRow.LevelHeader -> ConstantLevelHeader(row.level)
                                 is ConstantTableRow.ConstantHeader -> ConstantValueHeader(row.constant)
@@ -3722,35 +3845,6 @@ private fun ConstantLevelChip(
 }
 
 @Composable
-private fun AnimatedConstantTableRow(
-    animationKey: Int,
-    rowIndex: Int,
-    rowKey: String,
-    content: @Composable () -> Unit,
-) {
-    var visible by remember(animationKey, rowKey) { mutableStateOf(false) }
-    LaunchedEffect(animationKey, rowKey) {
-        delay(if (rowIndex <= 12) rowIndex * 38L else 0L)
-        visible = true
-    }
-    val progress by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = appTween(300),
-        label = "constant-table-row-$rowKey",
-    )
-    Box(
-        Modifier.graphicsLayer {
-            alpha = progress
-            scaleY = .82f + (.18f * progress)
-            translationY = (1f - progress) * 18f
-            transformOrigin = TransformOrigin(0.5f, 0f)
-        },
-    ) {
-        content()
-    }
-}
-
-@Composable
 private fun ConstantLevelHeader(level: Int) {
     Card(
         colors = CardDefaults.cardColors(containerColor = AppSurface),
@@ -3783,38 +3877,38 @@ internal fun ConstantChartCard(
     entry: ConstantTableEntry,
     onClick: () -> Unit,
 ) {
-    var useFallbackArtwork by remember(entry.song.id) { mutableStateOf(false) }
-    val color = difficultyColor(entry.chart.difficulty)
+    val modern = LocalNewUi.current
+    val color = if (modern) difficultyInk(entry.chart.difficulty) else difficultyColor(entry.chart.difficulty)
     Card(
         colors = CardDefaults.cardColors(containerColor = AppSurface),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).animateContentSize(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).animateContentSize(appTween(185)),
     ) {
         Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 96.dp)) {
-            AsyncImage(
-                model = lowArtworkRequest(
-                    LocalContext.current,
-                    entry.song.id,
-                    if (useFallbackArtwork) fallbackIllustrationUrl(entry.song.id)
-                    else illustrationUrl(entry.song.id),
-                ),
-                contentDescription = "${entry.song.name} 曲绘",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-                onError = { if (!useFallbackArtwork) useFallbackArtwork = true },
-            )
+            Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+                AsyncImage(
+                    model = lowArtworkRequest(
+                        LocalContext.current,
+                        entry.song.id,
+                        illustrationUrl(entry.song.id),
+                    ),
+                    contentDescription = "${entry.song.name} 曲绘",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth(if (modern) .50f else 1f).fillMaxHeight(),
+                )
+            }
             Box(
                 Modifier.matchParentSize().background(
                     Brush.horizontalGradient(
                         0f to AppSurface,
                         .5f to AppSurface,
-                        .78f to AppSurface.copy(alpha = .82f),
-                        1f to AppSurface.copy(alpha = .08f),
+                        (if (modern) .66f else .78f) to AppSurface.copy(alpha = if (modern) .85f else .82f),
+                        1f to AppSurface.copy(alpha = if (AppSurface.luminance() < .5f) .30f else .08f),
                     ),
                 ),
             )
             Column(
-                Modifier.fillMaxWidth(.76f).padding(horizontal = 15.dp, vertical = 13.dp),
+                Modifier.fillMaxWidth(if (modern) .69f else .76f).padding(horizontal = 15.dp, vertical = 13.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
@@ -3927,11 +4021,7 @@ internal fun SingleSongPage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     itemsIndexed(state.songResults, key = { _, song -> song.songId }) { index, song ->
-                        AnimatedVisibility(
-                            visible = true,
-                            enter = fadeIn(appTween(220, delayMillis = (index.coerceAtMost(6) * 45))) +
-                                slideInVertically(appTween(220, delayMillis = (index.coerceAtMost(6) * 45))) { it / 8 },
-                        ) {
+                        ListEntryMotion(index) {
                             SongScoreCard(song, onClick = { selectedSong = song })
                         }
                     }
@@ -3948,17 +4038,18 @@ private fun SongSearchIntro() {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(Icons.Default.Search, null, tint = AppTextMuted.copy(alpha = .66f), modifier = Modifier.size(32.dp))
-        Text("输入关键词开始搜索", color = AppTextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        Text("输入曲名关键词开始搜索", color = AppTextMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
     }
 }
 
 @Composable
 internal fun SongScoreCard(song: SongScoreResult, onClick: () -> Unit) {
-    var useFallbackArtwork by remember(song.songId) { mutableStateOf(false) }
+    val press = remember { MutableInteractionSource() }
     Card(
         colors = CardDefaults.cardColors(containerColor = AppSurface),
         shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().appPressMotion(press).clip(MaterialTheme.shapes.medium)
+            .clickable(press, LocalIndication.current, onClickLabel = "查看单曲成绩", onClick = onClick),
     ) {
         Column {
             Box(Modifier.fillMaxWidth()) {
@@ -3966,13 +4057,11 @@ internal fun SongScoreCard(song: SongScoreResult, onClick: () -> Unit) {
                     model = lowArtworkRequest(
                         LocalContext.current,
                         song.songId,
-                        if (useFallbackArtwork) fallbackIllustrationUrl(song.songId)
-                        else illustrationUrl(song.songId),
+                        illustrationUrl(song.songId),
                     ),
                     contentDescription = "${song.songName} 曲绘",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize(),
-                    onError = { if (!useFallbackArtwork) useFallbackArtwork = true },
                 )
                 Box(
                     Modifier.matchParentSize().background(
@@ -3980,7 +4069,7 @@ internal fun SongScoreCard(song: SongScoreResult, onClick: () -> Unit) {
                             0f to AppSurface,
                             .48f to AppSurface,
                             .76f to AppSurface.copy(alpha = .82f),
-                            1f to AppSurface.copy(alpha = .08f),
+                            1f to AppSurface.copy(alpha = if (AppSurface.luminance() < .5f) .30f else .08f),
                         ),
                     ),
                 )
@@ -4467,7 +4556,7 @@ internal fun ImagePage(
     Column(Modifier.fillMaxSize()) {
         PageHeader("成绩图片")
         if (!state.timeRewindMode) RankingImageTabs(pagerState) { page ->
-            saveScope.launch { pagerState.animateScrollToPage(page, animationSpec = appTween(320)) }
+            saveScope.launch { pagerState.animateScrollToPage(page, animationSpec = appTween(245)) }
         }
         AnimatedVisibility(
             visible = showStyleSetting,
@@ -4477,6 +4566,7 @@ internal fun ImagePage(
             B30ImageStyleSetting(
                 style = state.b30ImageStyle,
                 onStyleChange = onStyleChange,
+                allowB30Only = activePage == 0 && !state.timeRewindMode,
                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp)
                     .clip(RoundedCornerShape(18.dp)).background(AppSurface),
                 label = "生成样式",
@@ -4532,6 +4622,7 @@ internal fun ImagePage(
                 }
                 val isP30 = page == 1
                 RankingImagePanel(
+                    snapshot = state.snapshot,
                     label = if (isP30) "P30" else bRankingLabel(state.timeRewindMode),
                     image = if (isP30) state.p30ImageFile else state.imageFile,
                     isGenerating = if (isP30) state.isGeneratingP30Image else state.isGeneratingB30Image,
@@ -4628,6 +4719,7 @@ internal fun ImagePage(
 
 @Composable
 private fun RankingImagePanel(
+    snapshot: B30Snapshot?,
     label: String,
     image: File?,
     isGenerating: Boolean,
@@ -4643,17 +4735,11 @@ private fun RankingImagePanel(
     ) {
         Text(label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
         Spacer(Modifier.height(12.dp))
-        if (image?.exists() == true) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(image)
-                    .memoryCacheKey("ranking-$label-${image.lastModified()}-${image.length()}")
-                    .build(),
-                contentDescription = "$label 图片",
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(AppSurface)
-                    .clickable(onClick = onZoom),
-                contentScale = ContentScale.FillWidth,
-            )
+        val cached = image?.takeIf(File::exists)
+        if (cached != null || isGenerating) {
+            RankingPoster(cached, "ranking-$label", label, snapshot, isGenerating, elapsedSeconds, onZoom)
+        }
+        if (cached != null) {
             Text(
                 "点击放大，支持双指缩放",
                 color = AppTextMuted,
@@ -4668,26 +4754,13 @@ private fun RankingImagePanel(
                     Spacer(Modifier.width(7.dp))
                     Text(if (isGenerating) "正在生成" else "重新生成")
                 }
-                OutlinedButton(onClick = onActions) {
+                OutlinedButton(onClick = onActions, enabled = !isGenerating) {
                     Icon(Icons.Default.Share, null)
                     Spacer(Modifier.width(7.dp))
                     Text("保存或分享")
                 }
             }
-        } else if (isGenerating) {
-            Card(colors = CardDefaults.cardColors(containerColor = AppSurface), shape = RoundedCornerShape(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                    Text(
-                        "正在生成 $label… · ${formatGenerationElapsed(elapsedSeconds)}",
-                        modifier = Modifier.padding(start = 12.dp),
-                    )
-                }
-            }
-        } else {
+        } else if (!isGenerating) {
             EmptyState("尚未生成 $label", "", onGenerate, "生成 $label 图片")
         }
         Spacer(Modifier.height(24.dp))
@@ -4898,6 +4971,7 @@ internal fun SettingsPage(
     onExitTimeRewind: () -> Unit = {},
     onLoadSponsors: suspend () -> List<String> = { emptyList() },
     onSponsorHighlightChange: (Boolean) -> Unit = {},
+    onNewUiChange: (Boolean) -> Unit = {},
 ) {
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmRevealSessionToken by rememberSaveable { mutableStateOf(false) }
@@ -4918,16 +4992,28 @@ internal fun SettingsPage(
         ) {
             SettingsSectionLabel("外观")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(AppSurface)) {
-            ThemeSetting(
-                isDarkTheme = state.isDarkTheme,
-                onThemeChange = onThemeChange,
-            )
-            B30ImageStyleSetting(state.b30ImageStyle, onB30ImageStyleChange)
+            Row(Modifier.fillMaxWidth()
+                .testTag("new-ui-toggle")
+                .toggleable(value = state.newUiEnabled, role = Role.Switch, onValueChange = onNewUiChange)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("新版界面(测试中)", style = MaterialTheme.typography.titleMedium)
+                    Text("提前体验测试中的UI界面", color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = state.newUiEnabled, onCheckedChange = null)
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = AppSurfaceRaised)
+            Box(Modifier.fillMaxWidth().animateContentSize(appTween(220))) {
+                if (state.newUiEnabled) ThemePreviews(state.isDarkTheme, onThemeChange)
+                else ThemeSetting(state.isDarkTheme, onThemeChange)
+            }
+            B30ImageStyleSetting(state.b30ImageStyle, onB30ImageStyleChange, allowB30Only = !state.timeRewindMode)
             SongScoreImageStyleSetting(state.songScoreImageStyle, onSongScoreImageStyleChange)
             Row(
                 Modifier.fillMaxWidth().toggleable(
                     value = goldNickname,
-                    enabled = !state.sponsorSettingsBusy,
+                    enabled = !state.sponsorSettingsBusy && state.sponsorSettings != null && (isSponsor || !state.sponsorPromptSuppressed),
                     role = Role.Switch,
                     onValueChange = { enabled ->
                         if (isSponsor) onSponsorHighlightChange(enabled) else showSupport = true
@@ -4943,7 +5029,7 @@ internal fun SettingsPage(
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(AppSurface)) {
             SwipeNavigationSetting(state.useSwipeNavigation, onSwipeNavigationChange)
             AutoRefreshSetting(state.autoRefreshOnLaunch, onAutoRefreshChange)
-            AppUpdateSetting(
+            if (!TestRelease.enabled) AppUpdateSetting(
                 enabled = state.autoCheckAppUpdates,
                 isChecking = state.isCheckingAppUpdate,
                 onEnabledChange = onAutoUpdateChange,
@@ -4963,7 +5049,7 @@ internal fun SettingsPage(
                 SettingCard(
                     icon = Icons.Default.History,
                     title = "我的反馈",
-                    detail = if (feedbackUnread > 0) "$feedbackUnread 条反馈有新进展" else "查看处理状态与管理员回复",
+                    detail = if (feedbackUnread > 0) "$feedbackUnread 条反馈有新进展" else "查看反馈、举报进度与管理员回复",
                     onClick = { FeedbackNavigation.destination.value = "mine" },
                     hasUnread = feedbackUnread > 0,
                 )
@@ -5057,7 +5143,7 @@ internal fun SettingsPage(
     if (showAbout) {
         AboutSheet(onLoadSponsors = onLoadSponsors, onDismiss = { showAbout = false })
     }
-    if (showSupport) {
+    if (showSupport && !state.sponsorPromptSuppressed) {
         SupportUsDialog(
             onDismiss = { showSupport = false },
             onSupport = {
@@ -5146,6 +5232,12 @@ internal fun SettingsPage(
 
 @Composable
 private fun SettingsSectionLabel(text: String) {
+    if (LocalNewUi.current) {
+        Text(text, style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = if (text == "外观") 0.dp else 12.dp, bottom = 2.dp)
+                .semantics { heading() })
+        return
+    }
     Text(
         text,
         color = AppTextMuted,
@@ -5153,6 +5245,46 @@ private fun SettingsSectionLabel(text: String) {
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 3.dp),
     )
+}
+
+@Composable
+private fun ThemePreviews(dark: Boolean, select: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(14.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(false, true).forEach { night ->
+            val selected = night == dark
+            val interaction = remember { MutableInteractionSource() }
+            val outline by animateColorAsState(if (selected) AppAccent else AppSurfaceRaised,
+                appTween(170), label = "appearance-border")
+            Surface(
+                modifier = Modifier.weight(1f).appPressMotion(interaction, .975f)
+                    .clip(MaterialTheme.shapes.medium).selectable(selected, interactionSource = interaction,
+                        indication = LocalIndication.current, role = Role.RadioButton, onClick = { select(night) }),
+                color = AppSurface, shape = MaterialTheme.shapes.medium, border = BorderStroke(1.5.dp, outline),
+            ) {
+                Column {
+                    // The selector samples the actual surface, text and accent colors.
+                    Row(Modifier.fillMaxWidth().background(if (night) Color(0xFF191B20) else Color.White)
+                        .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (night) Icons.Default.DarkMode else Icons.Default.WbSunny, null,
+                            tint = if (night) Color(0xFF76E7C7) else Color(0xFF356AE6), modifier = Modifier.size(21.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("样式示意", color = if (night) Color(0xFFF5F7FA) else Color(0xFF191B20),
+                            style = MaterialTheme.typography.titleMedium)
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (night) "黑夜" else "白日", Modifier.weight(1f),
+                            color = if (selected) AppAccent else AppTextMuted, style = MaterialTheme.typography.labelLarge)
+                        AnimatedVisibility(visible = selected, enter = fadeIn(appTween(120)) + scaleIn(appTween(165)),
+                            exit = fadeOut(appTween(85))) {
+                            Icon(Icons.Default.Check, null, tint = AppAccent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -5191,12 +5323,14 @@ private fun B30ImageStyleSetting(
     modifier: Modifier = Modifier,
     label: String = "成绩图片样式",
     enabled: Boolean = true,
+    allowB30Only: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val displayedStyle = if (style.b30Only && !allowB30Only) B30ImageStyle.PHI_PLUGIN else style
     Column(modifier.fillMaxWidth()) {
         CompactSettingRow(label) {
             TextButton(onClick = { expanded = !expanded }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-                Text(b30ImageStyleLabel(style), modifier = Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 13.sp)
+                Text(b30ImageStyleLabel(displayedStyle), modifier = Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 13.sp)
                 Icon(
                     if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     if (expanded) "收起样式列表" else "展开样式列表",
@@ -5211,16 +5345,16 @@ private fun B30ImageStyleSetting(
         ) {
             Column(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 16.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(12.dp)).background(AppBackground)) {
-                B30ImageStyle.entries.forEach { option ->
+                B30ImageStyle.entries.filter { allowB30Only || !it.b30Only }.forEach { option ->
                     Row(
-                        Modifier.fillMaxWidth().selectable(selected = option == style, enabled = enabled) {
+                        Modifier.fillMaxWidth().selectable(selected = option == displayedStyle, enabled = enabled) {
                             expanded = false
                             onStyleChange(option)
                         }.padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(b30ImageStyleLabel(option), fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        if (option == style) Icon(Icons.Default.CheckCircle, null, tint = AppAccent, modifier = Modifier.size(18.dp))
+                        if (option == displayedStyle) Icon(Icons.Default.CheckCircle, null, tint = AppAccent, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -5232,7 +5366,7 @@ private fun B30ImageStyleSetting(
 internal fun CompactSettingRow(label: String, controls: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         // Stack controls for narrow screens and accessibility text sizes.
-        if (maxWidth < 330.dp || LocalDensity.current.fontScale > 1.15f) {
+        if (maxWidth < (if (LocalNewUi.current) 296.dp else 330.dp) || LocalDensity.current.fontScale > 1.15f) {
             Column {
                 Text(label, fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
                 controls()
@@ -5240,7 +5374,7 @@ internal fun CompactSettingRow(label: String, controls: @Composable () -> Unit) 
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                Box(Modifier.width(194.dp)) { controls() }
+                Box(Modifier.width(if (LocalNewUi.current) 188.dp else 194.dp)) { controls() }
             }
         }
     }
@@ -5261,6 +5395,8 @@ internal fun b30ImageStyleLabel(style: B30ImageStyle): String = when (style) {
     B30ImageStyle.CLASSIC -> "经典"
     B30ImageStyle.MINIMAL -> "简约"
     B30ImageStyle.PHI_PLUGIN -> "Phi-Plugin"
+    B30ImageStyle.NOISE_DOMAIN -> "噪域"
+    B30ImageStyle.LEGACY -> "Legacy"
 }
 
 @Composable
@@ -5376,13 +5512,15 @@ internal fun ThemeChoice(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val fill by animateColorAsState(if (selected) AppAccent.copy(alpha = .11f) else Color.Transparent,
+        appTween(145), label = "setting-choice")
     OutlinedButton(
         onClick = onClick,
         modifier = modifier.heightIn(min = 48.dp),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (selected) AppAccent.copy(alpha = .075f) else Color.Transparent,
+            containerColor = fill,
             contentColor = if (selected) AppAccent else MaterialTheme.colorScheme.onSurface,
         ),
         border = androidx.compose.foundation.BorderStroke(
@@ -5427,7 +5565,7 @@ private fun SettingCard(
             }
             Column(Modifier.weight(1f).padding(start = 11.dp)) {
                 Text(title, fontWeight = FontWeight.Medium, fontSize = 15.sp)
-                detail?.let { Text(it, color = AppTextMuted, fontSize = 11.sp, lineHeight = 15.sp) }
+                detail?.let { Text(it, color = AppTextMuted, style = MaterialTheme.typography.bodySmall) }
             }
             if (hasUnread) {
                 InAppUnreadDot(Modifier.padding(end = 8.dp))
@@ -5440,7 +5578,7 @@ private fun SettingCard(
 }
 
 @Composable
-private fun ChangelogSheet(onDismiss: () -> Unit) {
+internal fun ChangelogSheet(onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -5456,7 +5594,7 @@ private fun ChangelogSheet(onDismiss: () -> Unit) {
         ) {
             Text("更新日志", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black)
             Text(
-                "从最初的调试版本到 ${BuildConfig.VERSION_NAME}",
+                if (TestRelease.enabled) "测试版本 · ${BuildConfig.VERSION_NAME}" else "从最初的调试版本到 ${BuildConfig.VERSION_NAME}",
                 color = AppTextMuted,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 3.dp, bottom = 18.dp),
@@ -5655,16 +5793,7 @@ private fun AnnouncementHistoryCard(
     isLatest: Boolean,
     animationIndex: Int,
 ) {
-    var visible by remember(announcement.id) { mutableStateOf(false) }
-    LaunchedEffect(announcement.id) {
-        delay(animationIndex.coerceAtMost(6) * 38L)
-        visible = true
-    }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(appTween(260)) + slideInVertically(appTween(320)) { it / 7 },
-        exit = fadeOut(appTween(140)),
-    ) {
+    ListEntryMotion(animationIndex) {
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = if (isLatest) AppSurfaceRaised else AppBackground,
@@ -5860,16 +5989,7 @@ private fun AboutSponsorRoster(onLoadSponsors: suspend () -> List<String>) {
 
 @Composable
 private fun ChangelogCard(entry: ChangelogEntry, index: Int) {
-    var visible by remember(entry.version) { mutableStateOf(false) }
-    LaunchedEffect(entry.version) {
-        delay(index.coerceAtMost(6) * 45L)
-        visible = true
-    }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(appTween(300)) + slideInVertically(appTween(380)) { it / 5 },
-        exit = fadeOut(appTween(140)),
-    ) {
+    ListEntryMotion(index) {
         Card(
             colors = CardDefaults.cardColors(
                 containerColor = if (index == 0) AppSurfaceRaised else AppBackground,
@@ -5924,13 +6044,17 @@ private fun EmptyState(
             Icon(Icons.Default.BarChart, null, tint = AppAccent, modifier = Modifier.size(25.dp))
         }
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 14.dp))
-        Text(detail, color = AppTextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp, bottom = 16.dp))
+        Text(detail, color = AppTextMuted, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
         FilledTonalButton(onClick = action) { Text(actionText) }
     }
 }
 
 @Composable
-private fun RefreshIcon(loading: Boolean) {
+internal fun RefreshIcon(loading: Boolean) {
+    if (!loading) {
+        Icon(Icons.Default.Refresh, "刷新")
+        return
+    }
     val transition = rememberInfiniteTransition(label = "refresh-rotation")
     val animatedRotation by transition.animateFloat(
         initialValue = 0f,
@@ -5941,7 +6065,7 @@ private fun RefreshIcon(loading: Boolean) {
     Icon(
         Icons.Default.Refresh,
         "刷新",
-        modifier = Modifier.graphicsLayer { rotationZ = if (loading) animatedRotation else 0f },
+        modifier = Modifier.graphicsLayer { rotationZ = animatedRotation },
     )
 }
 
@@ -5960,7 +6084,7 @@ private fun formatTime(epochMs: Long): String = runCatching {
         .format(Instant.ofEpochMilli(epochMs))
 }.getOrDefault("未知")
 
-private fun formatSaveUpdatedAt(saveUpdatedAt: String?, cachedAtEpochMs: Long): String {
+internal fun formatSaveUpdatedAt(saveUpdatedAt: String?, cachedAtEpochMs: Long): String {
     val instant = saveUpdatedAt
         ?.trim()
         ?.takeIf(String::isNotEmpty)
@@ -5990,6 +6114,23 @@ internal fun fullIllustrationUrl(songId: String): String =
 private fun fallbackIllustrationUrl(songId: String): String =
     "https://raw.githubusercontent.com/Catrong/phi-plugin-ill/main/illLow/${Uri.encode(songId)}.png"
 
+// Bound speculative work and cancel it with the owning screen.
+private suspend fun prefetchImages(context: Context, ids: List<String>, request: (String) -> ImageRequest) {
+    val loader = context.imageLoader
+    val next = java.util.concurrent.atomic.AtomicInteger()
+    coroutineScope {
+        repeat(minOf(ids.size, 3)) {
+            launch {
+                while (true) {
+                    val id = ids.getOrNull(next.getAndIncrement()) ?: break
+                    val model = request(id)
+                    if (model.memoryCacheKey?.let { loader.memoryCache?.get(it) } == null) loader.execute(model)
+                }
+            }
+        }
+    }
+}
+
 internal fun lowArtworkRequest(context: Context, songId: String, url: String): ImageRequest =
     ImageRequest.Builder(context)
         .data(if (url.startsWith(BuildConfig.API_BASE_URL)) "$url?preview=1" else url)
@@ -5997,6 +6138,7 @@ internal fun lowArtworkRequest(context: Context, songId: String, url: String): I
         .scale(coil.size.Scale.FILL)
         .precision(coil.size.Precision.INEXACT)
         .memoryCacheKey("illustration-low-v2-$songId")
+        .placeholderMemoryCacheKey("illustration-low-v2-$songId")
         .diskCacheKey("illustration-low-v2-$songId")
         .build()
 
@@ -6005,27 +6147,32 @@ private fun fullArtworkRequest(context: Context, songId: String, url: String): I
         .data("$url?preview=1")
         .size(1280, 720)
         .precision(coil.size.Precision.INEXACT)
-        .memoryCacheKey("illustration-preview-v2-$songId")
-        .diskCacheKey("illustration-preview-v2-$songId")
+        .memoryCacheKey("illustration-preview-v2-${artworkCacheId(songId)}")
+        .diskCacheKey("illustration-preview-v2-${artworkCacheId(songId)}")
         .placeholderMemoryCacheKey("illustration-low-v2-$songId")
         .build()
 
-internal fun avatarImageRequest(context: Context, avatar: String): ImageRequest =
-    ImageRequest.Builder(context)
-        .data(avatarUrl(avatar))
+@Composable
+private fun rememberedAvatarRequest(avatar: String): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, avatar) { avatarImageRequest(context, avatar) }
+}
+
+internal fun avatarImageRequest(context: Context, avatar: String): ImageRequest {
+    val hash = avatarAssetKey(avatar)
+    val key = "avatar-$hash"
+    return ImageRequest.Builder(context)
+        .data("${BuildConfig.API_BASE_URL.trimEnd('/')}/avatar/$hash.png")
         .size(320)
         .scale(coil.size.Scale.FIT)
         .precision(coil.size.Precision.INEXACT)
-        .memoryCacheKey("avatar-${avatarAssetKey(avatar)}")
-        .diskCacheKey("avatar-${avatarAssetKey(avatar)}")
+        .memoryCacheKey(key)
+        .placeholderMemoryCacheKey(key)
+        .diskCacheKey(key)
         .build()
+}
 
-internal fun avatarAssetKey(avatar: String): String = MessageDigest.getInstance("SHA-256")
-    .digest(avatar.toByteArray(Charsets.UTF_8))
-    .joinToString("") { "%02x".format(it) }
-
-private fun avatarUrl(avatar: String): String =
-    "${BuildConfig.API_BASE_URL.trimEnd('/')}/avatar/${avatarAssetKey(avatar)}.png"
+internal fun avatarAssetKey(avatar: String): String = avatar.encodeUtf8().sha256().hex()
 
 internal fun String?.validAvatarName(): String? = this
     ?.trim()

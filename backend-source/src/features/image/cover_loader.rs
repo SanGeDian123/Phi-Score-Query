@@ -11,3 +11,15 @@ pub fn covers_dir() -> PathBuf {
         .get_or_init(|| AppConfig::global().illustration_path())
         .clone()
 }
+
+// Artwork arrives independently of the save, sometimes after the catalog update.
+pub(super) fn cache_revision() -> String {
+    let root = covers_dir();
+    let stamp = |folder: &str| {
+        root.join(folder).metadata().ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos())
+    };
+    format!("{}-{}", stamp("illLow"), stamp("ill"))
+}

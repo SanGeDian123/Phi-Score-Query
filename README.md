@@ -2,9 +2,17 @@
 
 本项目为非官方玩家项目，与南京鸽游网络有限公司及《Phigros》官方不存在授权、合作或运营关系。
 
-Phi Score Query 是一个面向 Android 8.0 及以上系统的非官方 Phigros 成绩查询客户端。当前正式版为 **Pre-0.9.8.2（versionCode 122）**。
+Phi Score Query 是一个面向 Android 8.0 及以上系统的非官方 Phigros 成绩查询客户端。当前正式版为 **Pre-0.9.8.3（versionCode 132）**。
 
-项目提供 Android 客户端、可自托管的 PSQ 官网和 PWA，以及 Next-Phi-Backend 修改版对应源码。Android 安装包见 [GitHub Release](https://github.com/SanGeDian123/Phi-Score-Query/releases/tag/Pre-0.9.8.2)。PWA 源码版本为 **Pre-0.9.8.2-web.1**。官网安装包和应用内更新由生产服务器的发布清单控制。
+项目提供 Android 客户端、可自托管的 PSQ 官网和 PWA，以及 Next-Phi-Backend 修改版对应源码。Android 安装包见 [GitHub Release](https://github.com/SanGeDian123/Phi-Score-Query/releases/tag/Pre-0.9.8.3)。PWA 源码版本为 **Pre-0.9.8.3-web.1**。[官网](https://phiscorequery.top/#download)和应用内更新支持分别发布。
+
+## Pre-0.9.8.3 更新
+
+- 在「更多」中使用推分建议，查看目标 RKS 对应的谱面与 ACC。Ban & Pick 支持本地对局与联机房间。
+- 排行榜支持快捷举报，B30 新增「噪域」和「Legacy」样式。正式 PWA 已同步这些功能。
+- Android 可在设置中切换新版界面。内置曲绘和头像缩略图，曲库优先读取本地数据，缺失曲目从线上补充。
+- 优化 BP30、Best N 成绩图生成与等待动画。RKS 趋势加载中断后可继续读取。
+- 自托管用户可参阅[曲库自动同步说明](server/scripts/phi-sync/README.md)。线上 Ban & Pick 需要放行对应的房间接口，见 [Caddy 配置](server/caddy/Caddyfile)。
 
 ## Pre-0.9.8.2 更新
 
@@ -115,4 +123,4 @@ Release 构建需要自行创建 `keystore.properties` 和签名密钥；这些�
 
 谱面支持 2／4 段续传、按资源版本复用完整性校验与解压缓存；曲绘列表和普通预览使用 WebP，查看和保存原图保持原始资源。配套服务器升级与验证步骤见 [资源优化部署说明](server/RESOURCE-PERFORMANCE-v92.md)。
 
-官网 Android 下载按钮直接使用正式更新清单中的 APK 文件地址；更新信息获取失败时在页面内重试，不跳转 GitHub 发布页。
+官网通过 /api/app-update 获取 Android 安装包和更新内容，支持 QQ 群和蓝奏云备用下载。

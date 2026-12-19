@@ -1,5 +1,7 @@
 package xyz.plcliangpicup.phigrosscore.ui
 
+import xyz.plcliangpicup.phigrosscore.data.artworkCacheId
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -102,8 +104,8 @@ internal fun SongArtworkPage(song: SongScoreResult, onDismiss: () -> Unit) {
             .size(Size.ORIGINAL)
             .allowHardware(false)
             .memoryCacheKey("illustration-original-${song.songId}")
-            .diskCacheKey("illustration-full-${song.songId}")
-            .placeholderMemoryCacheKey("illustration-preview-v2-${song.songId}")
+            .diskCacheKey("illustration-full-${artworkCacheId(song.songId)}")
+            .placeholderMemoryCacheKey("illustration-preview-v2-${artworkCacheId(song.songId)}")
             .crossfade(240)
             .build()
     }

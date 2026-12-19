@@ -5,17 +5,16 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,14 +22,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -49,6 +45,7 @@ private fun phaseTitle(phase: String) = when (phase) {
     else -> "等待开始"
 }
 
+@Composable
 private fun phaseTint(phase: String) = when (phase) {
     "ban" -> BpRed
     "done" -> BpGreen
@@ -73,13 +70,18 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
     val slot = songSlots.firstOrNull { pool[it].level == level }
     val chart = (slot ?: songSlots.firstOrNull())?.let(pool::get)
     var library by rememberSaveable(room.code, room.phase, actor) { mutableStateOf(false) }
-    var query by rememberSaveable(room.code, room.phase, actor) { mutableStateOf("") }
     var confirming by rememberSaveable(room.code, room.phase, actor) { mutableStateOf(false) }
     var sentSlot by rememberSaveable(room.code, room.phase, actor) { mutableStateOf<Int?>(null) }
     var showRules by rememberSaveable(room.code) { mutableStateOf(false) }
     val bans = remember(room.moves) { room.moves.filter { it.kind == "ban" } }
     val picks = remember(room.moves) { room.moves.filter { it.kind == "pick" } }
     val drawn = remember(room.moves) { room.moves.filter { it.kind == "random" } }
+    // Only reveal a newly received draw. Opening an existing result skips the roll.
+    var revealed by remember(room.code, room.starts) { mutableStateOf(drawn.isNotEmpty()) }
+    if (!revealed && drawn.isNotEmpty() && drawn.all { it.slot in pool.indices }) {
+        BpRandomReveal(room, pool, drawn) { revealed = true }
+        return
+    }
     val phase = room.phase
     val tint = phaseTint(phase)
 
@@ -97,49 +99,42 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val wide = maxWidth >= 660.dp
         LazyColumn(
-            Modifier.widthIn(max = 1080.dp).fillMaxSize()
-                .padding(horizontal = if (wide) 18.dp else 10.dp, vertical = 10.dp)
-                .clip(BpShape).background(BpPanelColor.copy(alpha = .62f)).border(1.dp, BpLine, BpShape),
-            contentPadding = PaddingValues(if (wide) 18.dp else 12.dp),
+            Modifier.widthIn(max = 850.dp).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { BpRoomHeader(room, tint) { showRules = true } }
-            item {
-                BpSeats(room, actor, local && active.isNotEmpty()) { chosenSeat = it }
+            if (selecting) {
+                item { BpTurnHeader(room, tint) { showRules = true } }
+                item { BpTurnSeats(room, actor, local, tint) { chosenSeat = it } }
+            } else {
+                item { BpRoomHeader(room, tint) { showRules = true } }
+                item {
+                    BpSeats(room, if (active.isEmpty()) 0 else actor, local && active.isNotEmpty()) { chosenSeat = it }
+                }
             }
-            item {
-                BpPanel(tint = tint.copy(alpha = .5f)) {
-                    BpPhaseBar(room, actor, tint)
+            if (phase != "done" && !(selecting && room.isReferee)) item {
+                BpPanel {
+                    if (!selecting) Text("对局进度", style = MaterialTheme.typography.titleLarge)
                     when {
-                        room.isHost && (selecting || phase == "confirm") -> Text(
-                            if (phase == "confirm") "选手已确认 ${room.confirmed.size}/${room.rules.players}" else "选手正在提交${phaseTitle(phase)}",
-                            color = BpMuted,
-                        )
+                        room.isReferee && phase == "confirm" ->
+                            Text("选手已确认 ${room.confirmed.size}/${room.rules.players}", color = BpMuted)
                         selecting -> {
                             val remaining = room.quota - room.moves.count { it.kind == phase && it.seat == actor }
                             if (remaining > 0) {
-                                val trackPicker: @Composable () -> Unit = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("谱面", style = MaterialTheme.typography.labelMedium, color = BpMuted)
-                                        BpTrackPicker(chart, canAct) { library = true }
-                                    }
-                                }
-                                if (wide) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                                    Box(Modifier.weight(1f)) { BpSearchField(query, canAct, { query = it }) { library = true } }
-                                    Box(Modifier.weight(1f)) { trackPicker() }
-                                } else {
-                                    BpSearchField(query, canAct, { query = it }) { library = true }
-                                    trackPicker()
-                                }
+                                BpTrackPicker(chart, chart?.let { catalog[it.id]?.composer }.orEmpty(), canAct, tint) { library = true }
                                 if (chart != null) {
-                                    Text("难度", style = MaterialTheme.typography.labelMedium, color = BpMuted)
                                     BpDifficultyChoices(pool, songSlots, slot, canAct) { level = pool[it].level }
                                 }
                                 if (unavailable && !accepted) Text("所选谱面已不可用，请重新选择", color = BpYellow,
                                     style = MaterialTheme.typography.bodySmall)
-                                BpPrimary(if (phase == "ban") "提交禁用" else "提交选择", enabled = canAct && slot != null) { confirming = true }
+                                if (chart != null || unavailable) Button(
+                                    onClick = { confirming = true }, enabled = canAct && slot != null,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = tint),
+                                    shape = MaterialTheme.shapes.small,
+                                ) { Text(if (phase == "ban") "提交禁用" else "提交选择", fontWeight = FontWeight.SemiBold) }
                             } else {
-                                Text("本阶段配额已用完，等待其他选手", color = BpMuted, style = MaterialTheme.typography.bodyMedium)
+                                Text("已提交，等待其他选手", color = BpMuted, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                         phase == "confirm" -> {
@@ -158,17 +153,20 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
             val summarized = phase in setOf("confirm", "done") ||
                 phase in setOf("expired", "archived") && (picks.isNotEmpty() || drawn.isNotEmpty())
             if (summarized) {
-                item("summary") { BpRecords("选曲总结", picks + drawn, pool, BpGreen, room, catalog) }
+                item("summary") { BpRecords("选曲总结", picks + drawn, pool, room, catalog) }
             }
-            if (room.rules.bans > 0) {
-                item("bans") { BpRecords("禁用谱面", bans, pool, BpRed, room, catalog, room.rules.bans * room.rules.players) }
+            if (selecting && room.moves.isNotEmpty()) {
+                item("history") { BpRecords("禁选记录", room.moves.asReversed(), pool, room, catalog, history = true) }
             }
-            if (room.rules.picks > 0 && !summarized) {
-                item("picks") { BpRecords("选择谱面", picks, pool, BpGreen, room, catalog, room.rules.picks * room.rules.players) }
+            if (!selecting && bans.isNotEmpty()) {
+                item("bans") { BpRecords("禁用谱面", bans, pool, room, catalog, room.rules.bans * room.rules.players) }
+            }
+            if (!selecting && !summarized && picks.isNotEmpty()) {
+                item("picks") { BpRecords("选择谱面", picks, pool, room, catalog, room.rules.picks * room.rules.players) }
             }
         }
         if (library && selecting && room.canAct(actor)) {
-            BpLibrary(pool, availableSongs, catalog, song, wide, initialQuery = query, onDismiss = { library = false }) { id, preferred ->
+            BpLibrary(pool, availableSongs, catalog, song, wide, initialQuery = "", onDismiss = { library = false }) { id, preferred ->
                 song = id
                 level = preferred ?: availableSongs[id]?.singleOrNull()?.let { pool[it].level }
                 library = false
@@ -183,12 +181,30 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
         }
         if (showRules) BpDialog("本局规则", onDismiss = { showRules = false }) {
             val rules = room.rules
+            if (!local) {
+                Text("${bpDate(room.starts)} 至 ${bpDate(room.ends)}")
+                if (room.isHost) Text(room.hostRole?.label ?: "房主")
+            }
             Text("${rules.players} 人 · 每人 ${rules.bans} 禁 / ${rules.picks} 选")
             Text("${if (rules.pickFirst) "先选后禁" else "先禁后选"} · ${if (rules.confirm) "全员确认" else "自动结算"}")
-            Text("${rules.levels.joinToString(" / ")} · 定数 ${rules.minConstant}–${rules.maxConstant}")
-            Text("上线版本 ${rules.minVersion ?: "不限"} 至 ${rules.maxVersion ?: "不限"}")
-            Text(if (rules.sample == null) "候选池 ${pool.size} 张" else "随机候选池 ${rules.sample} 张")
-            if (rules.randomCount > 0) Text("随机补曲 ${rules.randomCount} 张 · ${rules.randomLevels.joinToString(" / ")}")
+            rules.songIds?.let { Text("指定曲目 · ${it.size} 首") }
+            BpLevelText(rules.levels, suffix = " · 定数 ${rules.minConstant}–${rules.maxConstant}")
+            if (rules.minVersion != null || rules.maxVersion != null) Text("版本 ${rules.minVersion ?: "不限"} 至 ${rules.maxVersion ?: "不限"}")
+            Text(if (rules.sample == null) "候选池 ${pool.count { !it.drawOnly }} 张" else "随机候选池 ${rules.sample} 张")
+            if (rules.randomCount > 0) {
+                val scope = rules.randomScope
+                val prefix = "随机抽曲 ${rules.randomCount} 张 · "
+                when {
+                    scope != null -> Text(prefix + "自定义范围")
+                    rules.randomLevels.toSet() == rules.levels.toSet() -> Text(prefix + "沿用 BP 范围")
+                    else -> BpLevelText(rules.randomLevels, prefix)
+                }
+                if (scope != null) {
+                    scope.songIds?.let { Text("抽曲指定曲目 · ${it.size} 首") }
+                    BpLevelText(scope.levels, suffix = " · 定数 ${scope.minConstant}–${scope.maxConstant}")
+                    if (scope.minVersion != null || scope.maxVersion != null) Text("版本 ${scope.minVersion ?: "不限"} 至 ${scope.maxVersion ?: "不限"}")
+                }
+            }
         }
     }
 }
@@ -199,20 +215,19 @@ private fun BpRoomHeader(room: BpRoom, tint: Color, rules: () -> Unit) {
     val scope = rememberCoroutineScope()
     val local = room.code.isEmpty()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text("Ban/Pick", color = BpCyan, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
         FlowRow(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(if (local) "面对面 BP" else "在线 BP · ${room.code}",
-                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             BpTag(phaseTitle(room.phase), tint)
         }
         if (!local) Text("${bpDate(room.starts)} 至 ${bpDate(room.ends)}", color = BpMuted,
             style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val identity = if (room.isHost) " · ${room.hostRole?.label ?: "房主"}" else ""
-            Text("已入座 ${room.members}/${room.rules.players} · ${room.charts.orEmpty().size} 张候选$identity",
+            Text("已入座 ${room.members}/${room.rules.players} · ${room.charts.orEmpty().count { !it.drawOnly }} 张候选$identity",
                 Modifier.weight(1f), color = BpMuted, style = MaterialTheme.typography.bodySmall)
             if (!local) IconButton(onClick = {
                 scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("加入码", room.code))) }
@@ -223,17 +238,6 @@ private fun BpRoomHeader(room: BpRoom, tint: Color, rules: () -> Unit) {
 }
 
 @Composable
-private fun BpSearchField(query: String, enabled: Boolean, update: (String) -> Unit, open: () -> Unit) {
-    val keyboard = LocalSoftwareKeyboardController.current
-    val search = { keyboard?.hide(); open() }
-    OutlinedTextField(query, update, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
-        label = { Text("搜索曲目") }, placeholder = { Text("曲名 / 曲包 / 曲师") },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { search() }),
-        trailingIcon = { IconButton(onClick = search, enabled = enabled) { Icon(Icons.Default.Search, "搜索曲库", tint = BpCyan) } })
-}
-
-@Composable
 private fun BpSeats(room: BpRoom, actor: Int, selectable: Boolean, choose: (Int) -> Unit) {
     val count = room.rules.players
     val phase = room.phase
@@ -241,15 +245,15 @@ private fun BpSeats(room: BpRoom, actor: Int, selectable: Boolean, choose: (Int)
         (1..count).chunked(if (count == 3) 3 else 2).forEach { seats ->
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 for (seat in seats) {
-                    val selected = seat == actor
+                    val selected = seat == actor && room.canAct(seat)
                     val enabled = selectable && room.canAct(seat)
-                    val tint = if (selected) BpCyan else BpMuted
+                    val tint = if (selected) AppAccent else BpText
                     val shape = BpShape
                     val cell = Modifier.weight(1f).clip(shape)
                     Surface(
                         modifier = if (selectable) cell.selectable(selected, enabled, Role.RadioButton) { choose(seat) } else cell,
-                        color = if (selected) Color(0xFF102633) else BpPanelColor, shape = shape,
-                        border = BorderStroke(1.dp, if (selected) BpCyan.copy(alpha = .48f) else BpLine),
+                        color = if (selected) AppAccent.copy(alpha = .10f) else BpPanelColor, shape = shape,
+                        border = if (selected) BorderStroke(1.dp, AppAccent.copy(alpha = .48f)) else null,
                     ) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Text(
@@ -281,40 +285,66 @@ private fun BpSeats(room: BpRoom, actor: Int, selectable: Boolean, choose: (Int)
 }
 
 @Composable
-private fun BpPhaseBar(room: BpRoom, actor: Int, tint: Color) {
-    val phase = room.phase
-    val acting = phase == "ban" || phase == "pick"
-    val completed = room.moves.count { it.kind == phase }
-    val count = room.moves.count { it.kind == phase && it.seat == actor }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(if (room.isHost) "对局进度" else "你的操作", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-        if (acting && !room.isHost) Text("${room.playerName(actor)} · $count/${room.quota}", color = BpMuted,
-            style = MaterialTheme.typography.labelMedium, maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-    }
-    val progress by animateFloatAsState(
-        if (acting) completed / (room.rules.players * room.quota).coerceAtLeast(1).toFloat() else 0f,
-        appTween(280), label = "bp-phase-progress",
-    )
-    val stageGradient = when (phase) {
-        "ban" -> listOf(Color(0x669F1632), Color(0x30D42D48))
-        "pick" -> listOf(Color(0x66075DA8), Color(0x30168CE0))
-        else -> listOf(tint.copy(alpha = .16f), tint.copy(alpha = .04f))
-    }
-    Box(Modifier.fillMaxWidth().clip(BpShape).background(Brush.horizontalGradient(stageGradient))) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AnimatedContent(phase, modifier = Modifier.weight(1f), transitionSpec = {
-                    (fadeIn(appTween(200)) + slideInVertically(appTween(240)) { it / 2 }) togetherWith
-                        (fadeOut(appTween(130)) + slideOutVertically(appTween(160)) { -it / 2 })
-                }, label = "bp-phase") {
-                    Text(when (it) { "ban" -> "BAN · 禁用谱面"; "pick" -> "PICK · 选择谱面"; else -> phaseTitle(it) },
-                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = phaseTint(it))
-                }
-                if (acting) Text("$completed/${room.rules.players * room.quota}", color = tint, style = MaterialTheme.typography.labelMedium)
+private fun BpTurnHeader(room: BpRoom, tint: Color, rules: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val completed = room.moves.count { it.kind == room.phase }
+    val total = room.rules.players * room.quota
+    val progress by animateFloatAsState(completed / total.coerceAtLeast(1).toFloat(),
+        appTween(280), label = "bp-phase-progress")
+    Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(phaseTitle(room.phase), style = MaterialTheme.typography.titleLarge,
+                color = tint, fontWeight = FontWeight.Bold)
+            Text("$completed / $total", Modifier.padding(start = 10.dp).weight(1f),
+                style = MaterialTheme.typography.labelLarge, color = BpMuted)
+            if (room.code.isNotEmpty()) TextButton(onClick = {
+                scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("加入码", room.code))) }
+            }) {
+                Text(room.code, color = BpMuted)
+                Spacer(Modifier.width(5.dp))
+                Icon(Icons.Default.ContentCopy, "复制加入码", Modifier.size(16.dp), tint = BpMuted)
             }
-            if (acting) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp),
-                color = tint, trackColor = tint.copy(alpha = .17f))
+            IconButton(onClick = rules) { Icon(Icons.Default.Tune, "本局规则", tint = BpMuted) }
+        }
+        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(4.dp),
+            color = tint, trackColor = BpLine)
+    }
+}
+
+@Composable
+private fun BpTurnSeats(room: BpRoom, actor: Int, local: Boolean, tint: Color, choose: (Int) -> Unit) {
+    val scroll = rememberLazyListState()
+    val count = room.rules.players
+    LaunchedEffect(actor, count) {
+        if (actor in 1..count) scroll.scrollToItem(actor - 1)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = minOf(count, if (maxWidth >= 620.dp) 4 else 2)
+        val peek = if (count > columns) 28.dp else 0.dp
+        val width = (maxWidth - peek - 8.dp * (columns - 1)) / columns
+        LazyRow(Modifier.fillMaxWidth().selectableGroup(), state = scroll,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(count) { index ->
+                val seat = index + 1
+                val selected = actor == seat
+                val used = room.moves.count { it.seat == seat && it.kind == room.phase }
+                val cell = Modifier.width(width).clip(BpShape)
+                Row(
+                    (if (local) cell.selectable(selected, room.canAct(seat), Role.RadioButton) { choose(seat) } else cell)
+                        .background(if (selected) tint.copy(alpha = .11f) else BpPanelColor)
+                        .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val name = room.playerName(seat)
+                    Text(if (selected && !local) "我 · $name" else name, Modifier.weight(1f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) tint else BpText)
+                    Text("$used/${room.quota}", color = if (selected) tint else BpMuted,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
     }
 }
@@ -338,15 +368,15 @@ private fun BpWaiting(room: BpRoom) {
 
 @Composable
 private fun BpRecords(
-    title: String, moves: List<BpMove>, pool: List<BpChart>, tint: Color, room: BpRoom,
-    catalog: Map<String, SongInfo>, quota: Int? = null,
+    title: String, moves: List<BpMove>, pool: List<BpChart>, room: BpRoom,
+    catalog: Map<String, SongInfo>, quota: Int? = null, history: Boolean = false,
 ) {
     var expanded by rememberSaveable(title) { mutableStateOf(false) }
     val record: @Composable (BpMove) -> Unit = { move ->
         pool.getOrNull(move.slot)?.let { chart ->
             BpSelectionCard(
-                chart, if (move.kind == "random") "随机补曲" else room.playerName(move.seat),
-                catalog[chart.id]?.chapter.orEmpty(), if (move.kind == "random") BpYellow else tint,
+                chart, if (move.kind == "random") "随机抽曲" else room.playerName(move.seat),
+                if (history) phaseTitle(move.kind) else catalog[chart.id]?.chapter.orEmpty(),
             )
         }
     }
@@ -356,9 +386,7 @@ private fun BpRecords(
             Text(if (quota == null) "${moves.size} 张" else "${moves.size}/$quota", color = BpMuted,
                 style = MaterialTheme.typography.labelMedium)
         }
-        if (moves.isEmpty()) Text(if (tint == BpRed) "暂无禁用谱面" else "暂无选曲", color = BpMuted,
-            style = MaterialTheme.typography.bodySmall)
-        moves.takeLast(4).forEach { move ->
+        (if (history) moves.take(3) else moves.takeLast(4)).forEach { move ->
             key(move.slot) {
                 var visible by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) { visible = true }
@@ -367,11 +395,10 @@ private fun BpRecords(
                 }
             }
         }
-        if (moves.size > 4) TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+        if (moves.size > (if (history) 3 else 4)) TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
             Text("查看全部 ${moves.size} 张")
         }
     }
-    BpBlurBehindWindow(expanded)
     if (expanded) Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BpPanel(Modifier.widthIn(max = 580.dp).fillMaxWidth(.92f).fillMaxHeight(.80f)) {
             Text(title, style = MaterialTheme.typography.titleLarge)

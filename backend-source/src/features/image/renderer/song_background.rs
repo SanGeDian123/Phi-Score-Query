@@ -1,8 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rand::prelude::*;
 
-use super::resources::{get_cover_files, get_cover_metadata_map, get_scaled_image_data_uri};
+use super::resources::{get_cover_files, song_cover_path, get_scaled_image_data_uri};
 use super::urls::get_image_href;
 
 pub(super) fn select_song_background(
@@ -12,8 +12,7 @@ pub(super) fn select_song_background(
     target_width: u32,
     target_height: u32,
 ) -> Option<String> {
-    let metadata = get_cover_metadata_map();
-    let preferred_cover_path = metadata.get(song_id).cloned().map(PathBuf::from);
+    let preferred_cover_path = song_cover_path(song_id);
 
     if let Some(path) = preferred_cover_path.as_ref()
         && let Some(image_href) = build_song_background_href(

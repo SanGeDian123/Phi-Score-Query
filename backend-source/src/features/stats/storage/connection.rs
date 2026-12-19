@@ -29,7 +29,7 @@ impl StatsStorage {
 
     pub async fn init_schema(&self) -> Result<(), AppError> {
         crate::features::chart_tags::init(&self.pool).await?;
-        sqlx::raw_sql(crate::features::feedback::SCHEMA).execute(&self.pool).await.map_err(|e| AppError::Internal(format!("feedback schema: {e}")))?;
+        crate::features::feedback::init(&self.pool).await?;
         let ddl = r"
         CREATE TABLE IF NOT EXISTS events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -381,6 +381,9 @@ impl StatsStorage {
         // 而初始建表不含该列，需幂等补一次。
         self.ensure_daily_agg_last_ts_column().await?;
         self.ensure_user_profile_player_columns().await?;
+        sqlx::raw_sql(crate::features::afdian::SCHEMA)
+            .execute(&self.pool).await
+            .map_err(|e| AppError::Internal(format!("afdian schema: {e}")))?;
         self.ensure_chart_achievement_acc_column().await?;
         self.ensure_checkin_time_columns().await?;
         Ok(())
@@ -493,6 +496,7 @@ impl StatsStorage {
             ("nickname", "TEXT"),
             ("avatar", "TEXT"),
             ("challenge_mode_rank", "INTEGER"),
+            ("manual_sponsor", "INTEGER"),
             ("is_sponsor", "INTEGER NOT NULL DEFAULT 0"),
             ("show_gold_nickname", "INTEGER NOT NULL DEFAULT 1"),
         ] {

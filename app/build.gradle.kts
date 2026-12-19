@@ -17,11 +17,15 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "xyz.plcliangpicup.phigrosscore"
+        val releaseName = "Pre-0.9.8.3"
+        val testing = releaseName.endsWith("_Test")
+        applicationId = "xyz.plcliangpicup.phigrosscore" + if (testing) ".beta" else ""
+        buildConfigField("boolean", "TEST_CHANNEL", testing.toString())
+        manifestPlaceholders["appLabel"] = if (testing) "[Beta]Phi Score Query" else "@string/app_name"
         minSdk = 26
         targetSdk = 36
-        versionCode = 122
-        versionName = "Pre-0.9.8.2"
+        versionCode = 132
+        versionName = releaseName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -41,7 +45,6 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
         }
         release {
             isMinifyEnabled = true

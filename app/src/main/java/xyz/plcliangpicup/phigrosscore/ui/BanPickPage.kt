@@ -8,6 +8,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +36,28 @@ import xyz.plcliangpicup.phigrosscore.data.*
 
 internal val bpJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 private enum class BpPage { HOME, ONLINE, LOCAL_SETUP, CREATE, JOIN, LOCAL_ROOM, ONLINE_ROOM }
+
+internal typealias BpSongSearch = suspend (String) -> List<SongInfo>
+internal val LocalBpSongSearch = compositionLocalOf<BpSongSearch?> { null }
+
+@Composable
+internal fun rememberBpAliasIds(query: String): Set<String> {
+    val search = LocalBpSongSearch.current ?: return emptySet()
+    val term = query.trim()
+    if (term.isEmpty()) return emptySet()
+    var ids by remember(search, term) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(search, term) {
+        delay(350)
+        try {
+            ids = search(term).mapTo(mutableSetOf()) { it.id }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep local matches when the song search service is unavailable.
+        }
+    }
+    return ids
+}
 
 @Composable
 internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
@@ -108,38 +132,28 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
         }
     }
     BackHandler { back() }
-    BpScene {
+    BpScene(songSearch = if (state.isOffline) null else repo::searchAchievementSongs) {
         FeatureScaffold("Ban & Pick", onBack = ::back) {
             Column {
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 (error ?: connectionError)?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = AppDanger) }
-                AnimatedContent(page, transitionSpec = {
-                    (fadeIn(appTween(180)) + slideInVertically(appTween(220)) { it / 14 }) togetherWith fadeOut(appTween(100))
-                }, label = "bp-page") { target ->
+                PageTransition(page, direction = { a, b -> b.ordinal.compareTo(a.ordinal) }) { target ->
                     when (target) {
-                        BpPage.HOME, BpPage.ONLINE -> Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (target == BpPage.HOME) {
-                                    BpEntry("面对面 BP", "同一设备轮流禁选", Icons.Default.Groups, BpRed) { navigate(BpPage.LOCAL_SETUP) }
-                                    BpEntry("在线 BP", "创建房间或使用加入码", Icons.Default.Public, BpCyan) { navigate(BpPage.ONLINE) }
-                                    if (local != null) BpEntry(
-                                        if (local?.phase == "done") "上次面对面结果" else "继续面对面 BP",
-                                        "本机对局", Icons.Default.History, BpYellow,
-                                    ) { navigate(BpPage.LOCAL_ROOM) }
+                        BpPage.HOME, BpPage.ONLINE -> BpLobby(target == BpPage.ONLINE, local, code,
+                            { navigate(BpPage.LOCAL_SETUP) }, { navigate(BpPage.ONLINE) },
+                            { navigate(BpPage.LOCAL_ROOM) }, { navigate(BpPage.CREATE) },
+                            { navigate(BpPage.JOIN) }, { online = null; navigate(BpPage.ONLINE_ROOM) },
+                            deleteRecent = {
+                                if (target == BpPage.ONLINE) {
+                                    prefs.edit().remove(lastCode).apply()
+                                    code = ""
+                                    online = null
+                                    connectionError = null
                                 } else {
-                                    BpEntry("创建房间", "担任本房裁判", Icons.Default.Add, BpCyan) { navigate(BpPage.CREATE) }
-                                    BpEntry("加入房间", "输入六位加入码", Icons.AutoMirrored.Filled.Login, BpGreen) { navigate(BpPage.JOIN) }
-                                    if (code.isNotEmpty()) BpEntry("返回房间", code, Icons.Default.History, BpYellow) {
-                                        online = null
-                                        navigate(BpPage.ONLINE_ROOM)
-                                    }
+                                    prefs.edit().remove("local").apply()
+                                    local = null
                                 }
-                            }
-                        }
+                            })
                         BpPage.JOIN -> BpJoin(busy) { joinCode, password, nickname ->
                             request { repo.bpRoom(joinCode, "/join", buildJsonObject {
                                 put("password", password)
@@ -151,8 +165,13 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
                                 repo.bpRoom("", body = buildJsonObject {
                                     put("rules", bpJson.encodeToJsonElement(rules))
                                     put("requestId", requestId)
+                                    names.singleOrNull()?.let { put("hostNickname", it) }
                                     put("starts", starts); put("ends", ends); put("password", password)
-                                })
+                                }).also {
+                                    if (rules.songIds != it.rules.songIds || rules.randomScope?.songIds != it.rules.randomScope?.songIds)
+                                        throw IllegalStateException("服务器未应用指定曲目，请更新服务端后重试")
+                                    if (names.isNotEmpty() && it.seat == 0) throw IllegalStateException("当前服务器仅支持裁判建房，请更新服务端后重试")
+                                }
                             } else {
                                 saveLocal(rules.start(pool).copy(playerNames = names))
                                 navigate(BpPage.LOCAL_ROOM)
@@ -178,11 +197,69 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
 }
 
 @Composable
+internal fun BpLobby(online: Boolean, local: BpRoom?, code: String, setup: () -> Unit, network: () -> Unit,
+    resume: () -> Unit, create: () -> Unit, join: () -> Unit, reconnect: () -> Unit, deleteRecent: () -> Unit) {
+    var deleting by rememberSaveable(online, code, local?.revision) { mutableStateOf(false) }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("删除对局记录？") },
+            text = { Text(if (online) "将移除本机的房间 $code 记录，在线房间会保留。"
+                else "删除后将无法继续这场面对面 BP 或查看对局结果。") },
+            confirmButton = {
+                TextButton(onClick = { deleting = false; deleteRecent() }) { Text("删除", color = AppDanger) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消") } },
+        )
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (online) "在线房间" else "选择对局方式", style = MaterialTheme.typography.headlineSmall)
+            if (!online) {
+                BpEntry("面对面 BP", "共用一台设备，轮流禁选", Icons.Default.Groups, AppAccent, setup)
+                BpEntry("在线 BP", "创建或加入多人房间", Icons.Default.Public, BpGreen, network)
+            } else {
+                BpEntry("创建房间", "担任裁判或作为选手参赛", Icons.Default.Add, AppAccent, create)
+                BpEntry("加入房间", "使用六位加入码参赛", Icons.AutoMirrored.Filled.Login, BpGreen, join)
+            }
+            if (if (online) code.isNotEmpty() else local != null) {
+                Text("最近对局", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                if (online) BpEntry("返回房间", code, Icons.Default.History, BpMuted, reconnect) { deleting = true }
+                else local?.let { room ->
+                    Surface(modifier = Modifier.bpLobbyClick(resume) { deleting = true }, shape = BpShape, color = AppSurface) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (room.phase == "done") "上次面对面结果" else "继续面对面 BP",
+                                    Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                Icon(Icons.Default.ChevronRight, null, tint = AppAccent)
+                            }
+                            Text((1..room.members).joinToString("  ·  ") { room.playerName(it) },
+                                style = MaterialTheme.typography.bodyMedium)
+                            val total = room.rules.players * (room.rules.bans + room.rules.picks)
+                            val moves = room.moves.count { it.kind == "ban" || it.kind == "pick" }
+                            LinearProgressIndicator(progress = { moves.toFloat() / total.coerceAtLeast(1) },
+                                modifier = Modifier.fillMaxWidth(), trackColor = AppSurfaceRaised)
+                            Text("已禁选 $moves / $total 张谱面", color = BpMuted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.bpLobbyClick(click: () -> Unit, longClick: (() -> Unit)?) =
+    clip(BpShape).combinedClickable(onClick = click, onLongClick = longClick,
+        onLongClickLabel = if (longClick != null) "删除对局记录" else null)
+
+@Composable
 private fun BpEntry(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: androidx.compose.ui.graphics.Color, click: () -> Unit) {
-    Surface(onClick = click, shape = BpShape, color = BpPanelColor, border = BorderStroke(1.dp, tint.copy(alpha = .35f))) {
+    tint: androidx.compose.ui.graphics.Color, click: () -> Unit, longClick: (() -> Unit)? = null) {
+    Surface(modifier = Modifier.bpLobbyClick(click, longClick), shape = BpShape, color = AppSurface) {
         Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Surface(shape = BpShape, color = tint.copy(alpha = .12f)) {
+            Surface(shape = MaterialTheme.shapes.small, color = tint.copy(alpha = .12f)) {
                 Icon(icon, null, Modifier.padding(12.dp), tint = tint)
             }
             Column(Modifier.weight(1f)) {
@@ -209,7 +286,7 @@ internal fun BpNicknameField(value: String, label: String, placeholder: String? 
 }
 
 @Composable
-private fun BpJoin(busy: Boolean, join: (String, String, String) -> Unit) {
+internal fun BpJoin(busy: Boolean, join: (String, String, String) -> Unit) {
     var code by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var nickname by rememberSaveable { mutableStateOf("") }

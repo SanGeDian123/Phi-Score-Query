@@ -84,13 +84,13 @@ internal fun Modifier.rksTrendGlow(enabled: Boolean): Modifier {
 }
 
 @Composable
-internal fun RksTrendGuide() {
-    Text("点击查看RKS趋势图", color = AppAccent, fontSize = 12.sp,
+internal fun RksTrendGuide(color: androidx.compose.ui.graphics.Color = AppAccent) {
+    Text("点击查看RKS趋势图", color = color, fontSize = 12.sp,
         modifier = Modifier.padding(top = 10.dp, bottom = 6.dp).testTag("rks-trend-guide"))
 }
 
 @Composable
-internal fun RksTrendPage(state: AppUiState, onBack: () -> Unit, onRefresh: () -> Unit, onRangeChange: (RksTrendRange) -> Unit) {
+internal fun RksTrendPage(state: AppUiState, onBack: () -> Unit, onRefresh: () -> Unit, onRangeChange: (RksTrendRange) -> Unit, onRetry: () -> Unit = onRefresh) {
     val range = state.rksTrendRange
     val history = state.rksHistory
     val now = state.rksHistoryWindowEndEpochMs.takeIf { it > 0L } ?: remember { System.currentTimeMillis() }
@@ -164,7 +164,7 @@ internal fun RksTrendPage(state: AppUiState, onBack: () -> Unit, onRefresh: () -
                             else -> "更新失败，保留已加载记录"
                         }, fontSize = 13.sp)
                         Text(error, color = AppTextMuted, fontSize = 12.sp)
-                        TextButton(onClick = onRefresh, enabled = !state.isRksHistoryLoading) { Text("重试") }
+                        TextButton(onClick = onRetry, enabled = !state.isRksHistoryLoading) { Text("重试") }
                     }
                 }
             } }

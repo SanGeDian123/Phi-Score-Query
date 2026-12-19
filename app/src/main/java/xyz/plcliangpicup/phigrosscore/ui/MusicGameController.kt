@@ -45,7 +45,10 @@ internal interface MusicGameConnection {
 }
 
 /** A ViewModel-owned session; requests serialize so an older poll cannot overwrite an answer. */
-internal class MusicGameController(private val repository: MusicGameConnection, private val scope: CoroutineScope) {
+internal class MusicGameController(
+    private val repository: MusicGameConnection, private val scope: CoroutineScope,
+    private val preparedArtwork: GuessArtworkSession = GuessArtworkSession(),
+) {
     constructor(repository: AppRepository, scope: CoroutineScope) : this(object : MusicGameConnection {
         override val defaultLetterCount: Int? get() = repository.defaultLetterCount
         override fun setDefaultLetterCount(count: Int) = repository.setDefaultLetterCount(count)
@@ -60,7 +63,7 @@ internal class MusicGameController(private val repository: MusicGameConnection, 
         override suspend fun fetchMusicGameArtwork(id: String, expectedMatch: Int) = repository.fetchMusicGameArtwork(id, expectedMatch)
         override suspend fun fetchMusicGameArtworkSource(id: String, round: Int, expectedMatch: Int) =
             repository.fetchMusicGameArtworkSource(id, round, expectedMatch)
-    }, scope)
+    }, scope, repository.guessArtworkSession())
     private val mutable = MutableStateFlow(MusicGameUiState(defaultLetterCount = repository.defaultLetterCount))
     val state = mutable.asStateFlow()
     private var operation: Job? = null
@@ -68,7 +71,6 @@ internal class MusicGameController(private val repository: MusicGameConnection, 
     private var artworkJob: Job? = null
     private var artworkReadyJob: Job? = null
     private var artworkKey: String? = null
-    private val preparedArtwork=GuessArtworkSession()
     private var generation = 0L
     private var requestSequence = 0L
     private var answerFeedbackSequence = 0L

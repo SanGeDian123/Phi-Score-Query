@@ -91,6 +91,26 @@ class ArtworkFixTest {
             assertEquals(files,loader.requireAll(listOf(id),true))
         }
     }
+    @Test fun bundledGuessUsesTheRoundKeyAndFallsBackForUnknownCovers() = runBlocking {
+        val session = GuessArtworkSession(context)
+        val descriptor = MusicGameArtworkSource(1, .4f, .6f, "f54196765860cf2b58735c8088ab2aa0")
+        val game = MusicGameStatus(gameId = "game", kind = "guess", phase = "loading", artworkSource = descriptor)
+        val clue = session.render(game) { error("packaged clue requested a download") }
+        val next = session.render(game.copy(phase = "playing", stage = 5)) { error("stage requested a download") }
+        val reveal = session.render(game.copy(phase = "round_result")) { error("reveal requested a download") }
+        assertEquals(720, clue.width)
+        assertFalse(clue.sameAs(next))
+        val name = BundledCovers.index(context).getValue("PierrotFixer.ルゼ")
+        val expected = context.assets.open("covers/$name").use { android.graphics.BitmapFactory.decodeStream(it)!! }
+        assertTrue(expected.sameAs(reveal))
+        var downloads = 0
+        val replay = game.copy(matchNumber = 2)
+        val fallback = session.render(replay) { downloads++; image() }
+        val second = session.render(replay.copy(stage = 6)) { error("repeated fallback") }
+        assertEquals(1, downloads)
+        listOf(clue, next, reveal, expected, fallback, second).forEach { it.recycle() }
+        session.clear()
+    }
     @Test fun everyStageAndFinalRevealReuseTheSamePreparedSource()=runBlocking {
         val session=GuessArtworkSession();val bytes=image();var downloads=0
         val game=MusicGameStatus(gameId="game",kind="guess",phase="loading",round=1,artworkSource=MusicGameArtworkSource(1,.4f,.6f))

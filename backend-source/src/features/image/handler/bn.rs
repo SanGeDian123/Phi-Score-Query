@@ -189,7 +189,7 @@ pub(super) async fn render_ranking_image(
     let chart_constants = state.chart_constants.snapshot();
     let show_phi_save_status = !time_rewind
         && matches!(mode, BnMode::B30)
-        && q.template.as_deref() == Some("phi-plugin")
+        && matches!(q.template.as_deref(), Some("phi-plugin" | "noise-domain"))
         && phi_plugin_status::is_verified_catalog(&chart_constants);
     let show_classic_minimal_analysis = mode == BnMode::B30
         && !time_rewind
@@ -218,7 +218,7 @@ pub(super) async fn render_ranking_image(
                 user_hash,
                 req.n,
                 mode,
-                &filtered_cache_version,
+                &format!("{filtered_cache_version}:art-{}", super::super::cover_loader::cache_revision()),
                 req.theme,
                 app_version.as_deref(),
             )
@@ -301,7 +301,7 @@ pub(super) async fn render_ranking_image(
 
     // 扁平化为渲染记录 + 排序与推分预计算耗时
     let n = if time_rewind && matches!(mode, BnMode::B30) {
-        if q.template.as_deref() == Some("phi-plugin") { 21 } else { 19 }
+        if matches!(q.template.as_deref(), Some("phi-plugin" | "noise-domain")) { 21 } else { 19 }
     } else { req.n };
     let BnComputeOutput {
         top,
@@ -367,7 +367,7 @@ pub(super) async fn render_ranking_image(
         is_user_generated: false,
     };
     let avg_acc = if show_classic_minimal_analysis
-        || (stats.image_title == "B30" && q.template.as_deref() == Some("phi-plugin"))
+        || (stats.image_title == "B30" && matches!(q.template.as_deref(), Some("phi-plugin" | "noise-domain")))
     {
         super::avg_acc::load_avg_acc(state.stats_storage.as_deref(), exact_rks, &top).await
     } else {

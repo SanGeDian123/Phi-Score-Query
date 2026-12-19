@@ -291,7 +291,20 @@ struct GameView {
 
 #[derive(Serialize,Debug)]
 #[serde(rename_all="camelCase")]
-struct ArtworkSource { round:usize, crop_x:f32, crop_y:f32 }
+struct ArtworkSource {
+    round: usize,
+    crop_x: f32,
+    crop_y: f32,
+    thumbnail_key: String,
+}
+
+// A lookup hint for bundled thumbnails. Keep song IDs out of the status payload
+// and rotate the key even for a rematch in the same room. Never use it to score.
+fn thumbnail_key(game: &str, number: u32, round: usize, song: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(format!("psq-guess-v1\n{game}\n{number}\n{round}\n{song}"));
+    hex::encode(&hash[..16])
+}
 
 pub fn router(config: &AppConfig) -> Router<AppState> {
     Router::new()
@@ -629,8 +642,14 @@ fn view(room: &Room, uid: &str, time: i64, feedback: Option<String>) -> GameView
         finish_reason: room.reason.clone(),
         feedback,
         artwork_ready: room.artwork_ready.contains(uid),
-        artwork_source: (room.kind=="guess" && !matches!(room.phase.as_str(),"waiting"|"lobby") && room.round>0)
-            .then_some(ArtworkSource{round:room.round,crop_x:room.crop.0,crop_y:room.crop.1}),
+        artwork_source: room.round.checked_sub(1)
+            .filter(|_| room.kind == "guess" && !matches!(room.phase.as_str(), "waiting" | "lobby")
+                && !matches!(room.reason.as_deref(), Some("match_timeout" | "cancelled")))
+            .and_then(|i| room.puzzles.get(i))
+            .map(|p| ArtworkSource {
+                round: room.round, crop_x: room.crop.0, crop_y: room.crop.1,
+                thumbnail_key: thumbnail_key(&room.id, room.match_number, room.round, &p.song.id),
+            }),
         my_round_ready: room.ready.contains(uid),
         opponent_round_ready: room
             .players

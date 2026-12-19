@@ -4,6 +4,7 @@ export interface Score { songId: string; songName: string; difficulty: string; c
 export interface Snapshot { totalRks: number; items: Score[]; records: Score[]; updated: Score[]; comparison: boolean; gradeCounts: Record<string, { C: number; FC: number; P: number }>; nickname: string; avatar: string; challengeModeRank: number; cachedAt: number; saveUpdatedAt: string | null; unknownSongIds: string[] }
 export const difficulties: Difficulty[] = ['EZ', 'HD', 'IN', 'AT'];
 export const rankingImageStyles: [string, string][] = [['classic', '经典'], ['minimal', '简约'], ['phi-plugin', 'Phi-Plugin']];
+rankingImageStyles.push(['noise-domain','噪域'], ['legacy-b30','Legacy']);
 export const fmt = (value: number | null | undefined, places = 4) => value == null || !Number.isFinite(value) ? '—' : value.toFixed(places);
 export const scoreText = (score: number) => Math.round(score).toLocaleString('en-US');
 export function validAvatarName(value: unknown): string {

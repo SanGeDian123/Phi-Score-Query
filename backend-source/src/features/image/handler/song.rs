@@ -132,7 +132,8 @@ pub async fn render_song(
     let cache_key = if cache_enabled {
         user_hash_for_cache
             .as_ref()
-            .map(|user_hash| output.song_cache_key(user_hash, &song.id, &updated_for_cache))
+            .map(|user_hash| output.song_cache_key(user_hash, &song.id,
+                &format!("{updated_for_cache}:art-{}", super::super::cover_loader::cache_revision())))
     } else {
         None
     };

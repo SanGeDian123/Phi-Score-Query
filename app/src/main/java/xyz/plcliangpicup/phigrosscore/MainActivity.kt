@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import xyz.plcliangpicup.phigrosscore.ui.TestWelcomeDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,11 +22,13 @@ import xyz.plcliangpicup.phigrosscore.ui.PhigrosScoreTheme
 import xyz.plcliangpicup.phigrosscore.ui.LocalMusicGames
 
 class MainActivity : ComponentActivity() {
+    private val testWelcome = mutableStateOf(false)
     private lateinit var appViewModel: AppViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        testWelcome.value = BuildConfig.TEST_CHANNEL && (savedInstanceState?.getBoolean("testWelcome", true) ?: true)
         val repository = AppRepository(applicationContext, BuildConfig.API_BASE_URL)
         appViewModel = ViewModelProvider(this, AppViewModelFactory(repository))[AppViewModel::class.java]
         openSuggestionFromIntent(intent)
@@ -38,7 +42,8 @@ class MainActivity : ComponentActivity() {
             }
             PhigrosScoreTheme(darkTheme = state.isDarkTheme) {
                 CompositionLocalProvider(LocalMusicGames provides appViewModel.musicGames) {
-                    PhigrosScoreApp(appViewModel)
+                    if (testWelcome.value) TestWelcomeDialog { testWelcome.value = false }
+                    else PhigrosScoreApp(appViewModel)
                 }
             }
         }
@@ -56,7 +61,13 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("testWelcome", testWelcome.value)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onNewIntent(intent: Intent) {
+        if (BuildConfig.TEST_CHANNEL && intent.action == Intent.ACTION_MAIN) testWelcome.value = true
         super.onNewIntent(intent)
         setIntent(intent)
         openSuggestionFromIntent(intent)

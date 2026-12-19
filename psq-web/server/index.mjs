@@ -157,7 +157,16 @@ const server = createServer(async (req, res) => {
         return await copyResponse(await backend('api/v2/songs/catalog', { headers }), res);
       }
       if (url.pathname === '/api/announcements' && req.method === 'GET') return await copyResponse(await backend('app-announcement/index.json'), res);
-      if (url.pathname === '/api/app-update' && req.method === 'GET') return await copyResponse(await backend('app-update/latest.json'), res);
+      if (url.pathname === '/api/app-update' && req.method === 'GET') {
+        // Website releases can precede the Android in-app rollout.
+        try {
+          const site = JSON.parse(await readFile(join(dist, 'android-release.json'), 'utf8'));
+          return json(res, 200, site);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          return await copyResponse(await backend('app-update/latest.json'), res);
+        }
+      }
       if (((url.pathname === '/api/moderation' || url.pathname === '/api/moderation/appeal') && req.method === 'POST') || (url.pathname === '/api/moderation' && req.method === 'GET')) {
         const current = session(req); if (!current) return json(res, 401, { detail: '请先登录' });
         const appeal = url.pathname.endsWith('/appeal'), input = appeal ? await inputJson(req) : {};
@@ -187,7 +196,10 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 404, { detail: '接口不存在' });
     }
-    const privatePage = /^\/app(?:\/|$)/.test(url.pathname) || [access.websitePreviewPath, access.websitePreviewPath.replace(/\/$/, '')].includes(url.pathname);
+    if (['/test','/app/test','/app/test/'].includes(url.pathname)) {
+      res.writeHead(302, { Location: '/test/' + url.search, 'Cache-Control':'no-store' }); return res.end();
+    }
+    const privatePage = url.pathname.startsWith('/test/') || /^\/app(?:\/|$)/.test(url.pathname) || [access.websitePreviewPath, access.websitePreviewPath.replace(/\/$/, '')].includes(url.pathname);
     if (privatePage) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       if (!launch.websiteOpen && !session(req)) { res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' }); return res.end(); }
@@ -195,6 +207,11 @@ const server = createServer(async (req, res) => {
     if (vite) return vite.middlewares(req, res, () => json(res, 404, { detail: '页面不存在' }));
     if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { detail: '不支持此请求方式' });
     let file = resolve(dist, '.' + decodeURIComponent(url.pathname));
+    if (launch.websiteOpen && ['/', '/preview', '/preview/'].includes(url.pathname)) {
+      const homepage = join(dist, 'site', 'index.html');
+      if (await stat(homepage).then(s => s.isFile(), () => false)) file = homepage;
+    }
+    if (url.pathname === '/test/') file = join(dist, 'test', 'index.html');
     if (file !== dist && !file.startsWith(dist + sep)) return json(res, 403, { detail: '地址无效' });
     try { if (!(await stat(file)).isFile()) file = join(dist, 'index.html'); }
     catch { if (extname(url.pathname)) return json(res, 404, { detail: '文件不存在' }); file = join(dist, 'index.html'); }

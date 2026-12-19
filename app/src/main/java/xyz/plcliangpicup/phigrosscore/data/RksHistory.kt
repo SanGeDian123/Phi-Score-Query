@@ -53,7 +53,7 @@ internal suspend fun loadRksHistoryRange(
                 ?: throw IOException("历史记录分页信息无效，请刷新重试")
         }
         if (cursor != null && !cursors.add(cursor)) throw IOException("历史记录分页未前进，请刷新重试")
-        val page = fetchPage(cursor)
+        val page = fetchHistoryPageWithRetry { fetchPage(cursor) }
         currentCoroutineContext().ensureActive()
         result = if (result == null) page else result.copy(
             items = result.items + page.items,
@@ -65,6 +65,25 @@ internal suspend fun loadRksHistoryRange(
         if (page.items.isEmpty() && page.hasMore) throw IOException("历史记录分页返回空数据，请刷新重试")
     }
     return result
+}
+
+private suspend fun fetchHistoryPageWithRetry(fetch: suspend () -> RksHistoryResponse): RksHistoryResponse {
+    var retries = 0
+    while (true) {
+        try {
+            return fetch()
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            val transient = when (error) {
+                is ApiException -> error.statusCode in listOf(408, 429, 502, 503, 504)
+                is java.net.SocketTimeoutException, is java.net.SocketException, is java.io.EOFException -> true
+                else -> false
+            }
+            if (!transient || retries >= 3) throw error
+            val base = if (error is ApiException && error.statusCode == 429) 2000L else 500L
+            kotlinx.coroutines.delay(base shl retries++)
+        }
+    }
 }
 
 /** Keep real timestamps and negative changes; never synthesize past achievements from today's save. */

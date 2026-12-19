@@ -44,7 +44,10 @@ where
     if template_id == Some("phi-plugin") && stats.custom_footer_text.as_deref().is_some_and(|f| f.ends_with("时间回溯模式，仅供娱乐")) {
         return super::phi_plugin_legacy::generate(scores, stats, push_acc_map, *theme, embed_images, public_illustration_base_url);
     }
-    if template_id == Some("phi-plugin") {
+    if template_id == Some("legacy-b30") && stats.image_title == "B30" {
+        return super::phi_plugin_legacy::generate(scores, stats, push_acc_map, *theme, embed_images, public_illustration_base_url);
+    }
+    if matches!(template_id, Some("phi-plugin" | "noise-domain")) {
         return phi_plugin::generate_phi_plugin_svg(
             scores,
             stats,
@@ -54,6 +57,7 @@ where
             public_illustration_base_url,
             avg_acc,
             header_status,
+            template_id == Some("noise-domain") && stats.image_title == "B30",
         );
     }
     let analysis = show_classic_minimal_analysis

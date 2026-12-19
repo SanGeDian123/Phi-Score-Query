@@ -36,20 +36,19 @@ class MusicGamesUiTest {
     private val artworkFixturesLoaded = java.util.concurrent.atomic.AtomicInteger(0)
     @org.junit.Before fun localOfficialAvatarImages() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val avatarRoot = File("D:/PhigrosScoreBuild/avatar-branch-extract/Phigros_Resource-avatar")
         val loader = coil.ImageLoader.Builder(context).components {
             add(object : coil.intercept.Interceptor {
                 override suspend fun intercept(chain: coil.intercept.Interceptor.Chain): coil.request.ImageResult {
                     val url = chain.request.data.toString()
                     val name = listOf("Glaciaxion", "Eradication Catastrophe").firstOrNull { url.contains("/avatar/${avatarAssetKey(it)}.png") }
-                    val file = name?.let { File(avatarRoot, "$it.png") }?.takeIf { it.isFile }
-                    val result = chain.proceed(if (file != null) chain.request.newBuilder().data(file).build() else chain.request)
-                    if (file != null && result is coil.request.SuccessResult) avatarFixturesLoaded.incrementAndGet()
+                    val result = chain.proceed(chain.request)
+                    if (name != null && result is coil.request.SuccessResult) avatarFixturesLoaded.incrementAndGet()
                     if (chain.request.data is ByteArray && result is coil.request.SuccessResult) artworkFixturesLoaded.incrementAndGet()
                     return result
                 }
             })
-        }.build()
+            add(ArtworkPreviewDeadline())
+        }.networkCachePolicy(coil.request.CachePolicy.DISABLED).build()
         coil.Coil.setImageLoader(loader)
     }
     @org.junit.After fun restoreImageLoader() {
@@ -647,10 +646,10 @@ class MusicGamesUiTest {
         compose.setContent { PhigrosScoreTheme(false) { Surface(Modifier.fillMaxSize(), color = AppBackground) {
             MusicGameContent("guess", fixture.copy(game = game), selfProfile = profile)
         } } }
-        compose.onNodeWithText("玩家 1").assertIsDisplayed()
+        compose.onAllNodesWithText("玩家 1").assertCountEquals(2)
         compose.runOnIdle { profile = PlayerProfile("凉皮", "Glaciaxion") }
-        compose.onNodeWithText("凉皮").assertIsDisplayed()
-        compose.onNodeWithText("凉皮 抢答成功").assertIsDisplayed()
+        compose.onAllNodesWithText("凉皮").assertCountEquals(2)
+        compose.onNodeWithText("抢答成功").assertIsDisplayed()
         compose.onNodeWithText("玩家 1").assertDoesNotExist()
         compose.onNodeWithContentDescription("凉皮 的存档头像").assertIsDisplayed()
         compose.waitUntil(5000) { avatarFixturesLoaded.get() >= 1 && artworkFixturesLoaded.get() >= 1 }

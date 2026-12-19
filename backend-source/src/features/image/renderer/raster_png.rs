@@ -36,12 +36,35 @@ pub(super) fn render_svg_to_png_scaled(
         } else {
             let stride = scene.width as usize * 4;
             let mut stream = writer.stream_writer().map_err(|e| AppError::ImageRendererError(format!("PNG stream error: {e}")))?;
-            for top in (0..scene.height).step_by(STRIP_HEIGHT as usize) {
+            let mut strips = (0..scene.height).step_by(STRIP_HEIGHT as usize).map(|top| {
                 let rows = STRIP_HEIGHT.min(scene.height - top);
-                let (mut strip, offset) = scene.render_strip(top, rows)?;
-                if is_user_generated && top == 0 { strip.data_mut()[offset..offset + 4].copy_from_slice(&[0x01, 0x02, 0x03, 0xFF]); }
+                scene.render_strip(top, rows).map(|(strip, offset)| (top, rows, strip, offset))
+            });
+            let mut encode = |(top, rows, mut strip, offset): (u32, u32, resvg::tiny_skia::Pixmap, usize)| {
+                if is_user_generated && top == 0 {
+                    strip.data_mut()[offset..offset + 4].copy_from_slice(&[0x01, 0x02, 0x03, 0xFF]);
+                }
                 stream.write_all(&strip.data()[offset..offset + rows as usize * stride])
-                    .map_err(|e| AppError::ImageRendererError(format!("PNG strip error: {e}")))?;
+                    .map_err(|e| AppError::ImageRendererError(format!("PNG strip error: {e}")))
+            };
+            if scene.pipeline_png {
+                // Rasterize the next strip while deflating the previous one. No queued pixmaps.
+                std::thread::scope(|scope| {
+                    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+                    let mut producer = strips.clone();
+                    let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+                        for strip in &mut producer {
+                            if tx.send(strip).is_err() { break; }
+                        }
+                    });
+                    // Fall back to serial encoding when no thread is available.
+                    if worker.is_err() {
+                        return strips.try_for_each(|strip| strip.and_then(&mut encode));
+                    }
+                    rx.into_iter().try_for_each(|strip| strip.and_then(&mut encode))
+                })?;
+            } else {
+                strips.try_for_each(|strip| strip.and_then(&mut encode))?;
             }
             stream.finish().map_err(|e| AppError::ImageRendererError(format!("PNG stream finish error: {e}")))?;
         }
@@ -56,6 +79,17 @@ pub(super) fn render_svg_to_png_scaled(
 #[cfg(test)]
 mod speed_tests {
     use super::*;
+    #[test]
+    fn pipelined_b30_has_identical_png_and_first_pixel_marker() {
+        let _ = AppConfig::init_global();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="2103"><rect width="64" height="2103" fill="#3080f0"/><circle cx="32" cy="1024" r="26" fill="white"/></svg>"##;
+        let expected = render_svg_to_png_scaled(svg, true, None).unwrap();
+        for style in ["legacy", "noise"] {
+            let tagged = svg.replacen("<svg ", &format!(r#"<svg data-psq-b30="{style}" "#), 1);
+            assert_eq!(render_svg_to_png_scaled(&tagged, true, None).unwrap(), expected);
+        }
+    }
+
     #[test]
     fn fast_png_keeps_every_pixel_and_reduces_report_transfer_size() {
         let _=AppConfig::init_global();

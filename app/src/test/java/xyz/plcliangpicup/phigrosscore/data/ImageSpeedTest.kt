@@ -18,6 +18,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import xyz.plcliangpicup.phigrosscore.R
+import xyz.plcliangpicup.phigrosscore.ui.avatarImageRequest
+import xyz.plcliangpicup.phigrosscore.ui.lowArtworkRequest
+import coil.decode.DataSource
+import coil.disk.DiskCache
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -26,7 +32,155 @@ import java.util.UUID
 @Config(sdk=[35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImageSpeedTest {
+    // Coil posts through Android handlers even when the coroutine test dispatcher is replaced.
+    private fun runCoilTest(block: suspend CoroutineScope.() -> Unit) = runBlocking {
+        val task = async(Dispatchers.Default, block = block)
+        withTimeout(60_000) {
+            while (!task.isCompleted) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                delay(5)
+            }
+        }
+        task.await()
+    }
+
+    @Test fun packagedCoverLoadsWhileOffline() = runCoilTest {
+        val loader = ImageLoader.Builder(context).components {
+            add(SharedAssetRequests())
+            add(ArtworkPreviewDeadline())
+        }.build()
+        try {
+            val id = "PierrotFixer.ルゼ"
+            val request = lowArtworkRequest(context, id, "https://example.test/unavailable")
+                .newBuilder().allowHardware(false).networkCachePolicy(CachePolicy.DISABLED).build()
+            val result = loader.execute(request)
+            assertTrue(result.toString(), result is SuccessResult)
+            assertEquals(DataSource.DISK, (result as SuccessResult).dataSource)
+        } finally { loader.shutdown() }
+    }
+
+    @Test fun packagedAvatarsLoadWithoutNetwork() = runCoilTest {
+        val assets = context.assets.list("avatars").orEmpty()
+        assertTrue(assets.size >= 109)
+        for (name in assets) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.assets.open("avatars/$name").use { BitmapFactory.decodeStream(it, null, opts) }
+            assertTrue(name, opts.outWidth > 0 && opts.outHeight > 0)
+        }
+        val loader = ImageLoader.Builder(context).components { add(ArtworkPreviewDeadline()) }.build()
+        try {
+            val request = avatarImageRequest(context, "Glaciaxion").newBuilder()
+                .allowHardware(false).networkCachePolicy(CachePolicy.DISABLED).build()
+            assertEquals(DataSource.DISK, (loader.execute(request) as SuccessResult).dataSource)
+            assertEquals(DataSource.MEMORY_CACHE, (loader.execute(request) as SuccessResult).dataSource)
+        } finally { loader.shutdown() }
+    }
+
     private val context:Context get()=ApplicationProvider.getApplicationContext()
+    @OptIn(ExperimentalCoroutinesApi::class, coil.annotation.ExperimentalCoilApi::class)
+    @Test fun sharedAssetsFetchOnceThenReadDiskWithoutNetwork() = runCoilTest {
+        val bitmap = Bitmap.createBitmap(96, 64, Bitmap.Config.ARGB_8888)
+        val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        bitmap.recycle()
+        val hits = AtomicInteger()
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            hits.incrementAndGet()
+            if (chain.request().url.encodedPath.startsWith("/_ill/")) throw java.io.IOException("primary unavailable")
+            val response = okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Content-Type", "image/png").build()
+            response.newBuilder().networkResponse(response).body(bytes.toResponseBody()).build()
+        }.build()
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            val cache = DiskCache.Builder().directory(File(context.cacheDir, UUID.randomUUID().toString())).build()
+            val loader = ImageLoader.Builder(context).okHttpClient(http).diskCache(cache)
+                .respectCacheHeaders(false).components { add(SharedAssetRequests()); add(ArtworkPreviewDeadline { cache }) }.build()
+            try {
+                val requests = listOf(avatarImageRequest(context, "future-avatar-unbundled"),
+                    lowArtworkRequest(context, "song", "https://example.test/song.png"),
+                    lowArtworkRequest(context, "retry", xyz.plcliangpicup.phigrosscore.ui.illustrationUrl("retry")))
+                for ((index, model) in requests.withIndex()) {
+                    val request = model.newBuilder().allowHardware(false).build()
+                    val results = List(3) { async { loader.execute(request) } }.awaitAll()
+                    results.forEach { assertTrue(it.toString(), it is SuccessResult) }
+                    assertEquals(if (index == 2) 5 else index + 1, hits.get())
+                    loader.memoryCache?.clear()
+                    val local = loader.execute(request.newBuilder().networkCachePolicy(CachePolicy.DISABLED).build())
+                    assertEquals(DataSource.DISK, (local as SuccessResult).dataSource)
+                    assertEquals(if (index == 2) 5 else index + 1, hits.get())
+                }
+            } finally {
+                loader.shutdown()
+                cache.clear()
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+    @OptIn(ExperimentalCoroutinesApi::class, coil.annotation.ExperimentalCoilApi::class)
+    @Test fun coldArtworkSurvivesRestartAndRepairsCorruptEntries() = runCoilTest {
+        val bitmap = Bitmap.createBitmap(96, 64, Bitmap.Config.ARGB_8888)
+        val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        bitmap.recycle()
+        val hits = AtomicInteger()
+        val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            hits.incrementAndGet()
+            val response = okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Content-Type", "image/png").build()
+            val body = if (chain.request().url.encodedPath.endsWith("bad.png") && chain.request().url.query != null)
+                "broken".toByteArray() else bytes
+            response.newBuilder().networkResponse(response).body(body.toResponseBody()).build()
+        }.build()
+        val dir = File(context.cacheDir, UUID.randomUUID().toString())
+        val reads = AtomicInteger()
+        fun loader(cache: DiskCache): ImageLoader {
+            val memory = coil.memory.MemoryCache.Builder(context).maxSizeBytes(8 * 1024 * 1024).build()
+            return ImageLoader.Builder(context).okHttpClient(http).diskCache(cache).memoryCache(memory)
+                .respectCacheHeaders(false).components {
+                    add(SharedAssetRequests())
+                    add(ArtworkPreviewDeadline(memory = { memory }) { reads.incrementAndGet(); cache })
+                }.build()
+        }
+        fun model(id: String) = lowArtworkRequest(context, id, xyz.plcliangpicup.phigrosscore.ui.illustrationUrl(id))
+            .newBuilder().allowHardware(false).build()
+        Dispatchers.setMain(Dispatchers.Default)
+        try {
+            val first = loader(DiskCache.Builder().directory(dir).build())
+            try {
+                assertTrue(first.execute(model("cached")) is SuccessResult)
+                val before = reads.get()
+                assertEquals(DataSource.MEMORY_CACHE, (first.execute(model("cached")) as SuccessResult).dataSource)
+                assertEquals(before, reads.get())
+                assertEquals(1, hits.get())
+            } finally { first.shutdown() }
+            val disk = DiskCache.Builder().directory(dir).build()
+            fun seed(key: String, data: ByteArray) {
+                val editor = requireNotNull(disk.openEditor(key))
+                editor.data.toFile().writeBytes(data)
+                editor.metadata.toFile().writeBytes(byteArrayOf())
+                editor.commit()
+            }
+            seed("illustration-low-v2-bad", "invalid".toByteArray())
+            seed("illustration-preview-v2-large", bytes)
+            seed("illustration-full-full", bytes)
+            val second = loader(disk)
+            try {
+                suspend fun offline(id: String) {
+                    val result = second.execute(model(id).newBuilder().networkCachePolicy(CachePolicy.DISABLED).build())
+                    assertTrue("$id $result", result is SuccessResult && result.dataSource == DataSource.DISK)
+                }
+                for (id in listOf("cached", "large", "full")) offline(id)
+                assertEquals(1, hits.get())
+                val repaired = second.execute(model("bad"))
+                assertTrue(repaired.toString(), repaired is SuccessResult)
+                assertEquals(3, hits.get())
+                second.memoryCache?.clear()
+                offline("bad")
+                assertEquals(3, hits.get())
+            } finally { second.shutdown(); disk.clear() }
+        } finally { Dispatchers.resetMain() }
+    }
+
     @Test fun wrappedTitlesUseSmallerMeasuredGlyphsAndNeverOverflow() {
         val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=ResourcesCompat.getFont(context,R.font.source_han_sans_saira_hybrid)}
         assertEquals(15f,fitImageTitle("Test",paint,177f).size)

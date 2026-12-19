@@ -77,9 +77,10 @@ class SongCatalog(context: Context) {
 
     fun applyRemoteCatalog(catalog: RemoteSongCatalog) {
         if (catalog.version.isBlank() || catalog.items.isEmpty()) return
-        val songs = catalog.items.associate { remote ->
-            remote.id to mergeRemoteSong(remote, bundledSongs[remote.id])
-        }.filterKeys(::isVisible)
+        val songs = bundledSongs.toMutableMap()
+        for (remote in catalog.items) {
+            songs[remote.id] = mergeRemoteSong(remote, bundledSongs[remote.id])
+        }
         snapshot = CatalogSnapshot(songs, catalog.version)
     }
 
@@ -131,15 +132,16 @@ internal fun RemoteChartConstants.toDifficultyMap(): Map<String, Double> = build
 internal fun mergeRemoteSong(remote: RemoteSongInfo, bundled: SongInfo?): SongInfo {
     val constants = buildMap {
         putAll(remote.chartConstants.toDifficultyMap())
-        bundled?.chartConstants?.forEach { (difficulty, constant) ->
-            if (difficulty !in this) put(difficulty, constant)
+        bundled?.charts?.forEach { chart ->
+            chart.chartConstant?.let { put(chart.difficulty.uppercase(), it) }
         }
+        bundled?.let { putAll(it.chartConstants) }
     }
     return SongInfo(
         id = remote.id,
-        name = remote.name.ifBlank { bundled?.name.orEmpty() },
-        composer = remote.composer.ifBlank { bundled?.composer.orEmpty() },
-        illustrator = remote.illustrator.ifBlank { bundled?.illustrator.orEmpty() },
+        name = bundled?.name?.takeIf(String::isNotBlank) ?: remote.name,
+        composer = bundled?.composer?.takeIf(String::isNotBlank) ?: remote.composer,
+        illustrator = bundled?.illustrator?.takeIf(String::isNotBlank) ?: remote.illustrator,
         chartConstants = constants,
         chapter = bundled?.chapter.orEmpty(),
         release = bundled?.release,

@@ -14,11 +14,26 @@ use super::text::escape_xml;
 pub(super) fn generate<S: std::hash::BuildHasher>(scores: &[RenderRecord], stats: &PlayerStats, push_map: Option<&HashMap<String, PushAccHint, S>>, _theme: Theme,
     embed: bool, public_base: Option<&str>) -> Result<String, AppError> {
     let is_p30 = stats.image_title == "P30";
-    let row_count = if is_p30 { scores.len().div_ceil(2) } else { (scores.len() + 1).div_ceil(2) };
-    let height = (230 + row_count.saturating_sub(1) * 108 + 64 + 100 + 70) as u32;
+    // Only change the layout. The B30 handler has already ranked the current save.
+    let modern = stats.image_title == "B30";
+    // The full 800 x 2525 poster has three independently staggered sections.
+    let reserve = scores.len().saturating_sub(27);
+    let divider = 514 + staggered_height(scores.len().min(27), 48) + 31;
+    let height = if modern {
+        let bottom = if reserve > 0 {
+            divider + 36 + staggered_height(reserve, 64)
+        } else {
+            divider - 31
+        };
+        (bottom + 70) as u32
+    } else {
+        let row_count = if is_p30 { scores.len().div_ceil(2) } else { (scores.len() + 1).div_ceil(2) };
+        (230 + row_count.saturating_sub(1) * 108 + 64 + 100 + 70) as u32
+    };
     let (background, _) = phi_background(embed, public_base, 800, height, false);
     let mut svg = String::with_capacity(100_000);
-    writeln!(svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="{height}" viewBox="0 0 800 {height}">
+    let marker = if modern { r#" data-psq-b30="legacy""# } else { "" };
+    writeln!(svg, r##"<svg xmlns="http://www.w3.org/2000/svg"{marker} width="800" height="{height}" viewBox="0 0 800 {height}">
 <defs><style>text{{font-family:'{PHI_PLUGIN_FONT_NAME}','{MAIN_FONT_NAME}',sans-serif;fill:#fff}} .meta{{font-size:16px}} .digits{{font-family:'{PHI_PLUGIN_FONT_NAME}','{MAIN_FONT_NAME}';font-size:24px}} </style>
 <clipPath id="old-icon"><rect x="14" y="56" width="118" height="118" rx="28"/></clipPath></defs><rect width="800" height="{height}" fill="#12212f"/>"##).map_err(svg_fmt_error)?;
     if let Some(href) = background {
@@ -41,7 +56,17 @@ pub(super) fn generate<S: std::hash::BuildHasher>(scores: &[RenderRecord], stats
     if let Some(plate) = super::phi_plugin::challenge_plate_data_uri(stats.challenge_rank.as_ref().map(|(c, _)| c.as_str())) {
         writeln!(svg, r##"<image href="{}" x="580.2" y="106" width="47.4" height="20"/><text x="604" y="119.4" text-anchor="middle" font-size="16">{}</text>"##, escape_xml(plate), escape_xml(level)).map_err(svg_fmt_error)?;
     }
-    if !is_p30 {
+    if modern {
+        section(&mut svg, 225, "P3")?;
+        for (i, phi) in stats.ap_top_3_scores.iter().take(3).enumerate() {
+            let (x, y) = staggered(i, 254, false, 64);
+            card(&mut svg, phi, &format!("P{}", i + 1), x, y, Some(PushAccHint::AlreadyPhi), embed, public_base)?;
+        }
+        section(&mut svg, 479, "Best 27")?;
+        if reserve > 0 {
+            section(&mut svg, divider, "OVER FLOW")?;
+        }
+    } else if !is_p30 {
         if let Some(phi) = stats.ap_top_3_scores.first() {
             card(&mut svg, phi, "Phi", 36.0, 230.0, Some(PushAccHint::AlreadyPhi), embed, public_base)?;
         } else {
@@ -50,17 +75,35 @@ pub(super) fn generate<S: std::hash::BuildHasher>(scores: &[RenderRecord], stats
     }
     for (i, record) in scores.iter().enumerate() {
         let num = i + 1;
-        let (x, y) = if is_p30 {
+        let (x, y) = if modern {
+            if i < 27 { staggered(i, 514, true, 48) } else { staggered(i - 27, divider + 36, false, 64) }
+        } else if is_p30 {
             (if i % 2 == 0 { 36.0 } else { 428.0 }, 230.0 + (i / 2) as f64 * 108.0 + if i % 2 == 0 { 0.0 } else { 64.0 })
         } else if num % 2 == 0 { (36.0, 230.0 + (num / 2) as f64 * 108.0) }
         else { (428.0, 294.0 + (num / 2) as f64 * 108.0) };
         let hint = push_map.and_then(|map| map.get(&format!("{}-{}", record.song_id, record.difficulty))).copied();
         card(&mut svg, record, &format!("#{num}"), x, y, hint, embed, public_base)?;
     }
-    let footer_y = height - 46;
+    let footer_y = height - if modern { 45 } else { 46 };
     writeln!(svg, r##"<text x="780" y="{footer_y}" text-anchor="end" style="font-family:'{MAIN_FONT_NAME}',sans-serif;fill:#d0d7da;font-size:12px">{}</text></svg>"##,
         super::text::psq_footer_xml(stats.custom_footer_text.as_deref().unwrap_or("Phi Score Query"), "780", true)).map_err(svg_fmt_error)?;
     Ok(svg)
+}
+
+fn section(svg: &mut String, y: usize, title: &str) -> Result<(), AppError> {
+    writeln!(svg, r##"<g transform="translate(0 {y})"><path d="M43 0H775L770 15H38Z" fill="#060713" fill-opacity=".54"/><text x="400" y="11.5" font-size="12" text-anchor="middle">{title}</text></g>"##).map_err(svg_fmt_error)
+}
+
+fn staggered_height(count: usize, offset: usize) -> usize {
+    if count == 0 { return 0; }
+    let (_, y) = staggered(count - 1, 0, false, offset);
+    y as usize + 95
+}
+
+fn staggered(slot: usize, top: usize, right_first: bool, offset: usize) -> (f64, f64) {
+    let second = slot % 2 == 1;
+    let x = if second != right_first { 428.0 } else { 36.0 };
+    (x, (top + slot / 2 * 108 + if second { offset } else { 0 }) as f64)
 }
 
 fn card(svg: &mut String, r: &RenderRecord, label: &str, x: f64, y: f64, hint: Option<PushAccHint>, embed: bool,

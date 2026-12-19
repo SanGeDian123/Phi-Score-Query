@@ -1,11 +1,6 @@
 package xyz.plcliangpicup.phigrosscore.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,12 +37,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,7 +52,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.plcliangpicup.phigrosscore.data.PracticeChartDownloader
@@ -220,16 +214,7 @@ private fun PracticeResourceRow(
     enabled: Boolean,
     onToggle: () -> Unit,
 ) {
-    var visible by remember(resource.chart.fileName) { mutableStateOf(false) }
-    LaunchedEffect(resource.chart.fileName) {
-        delay(index.coerceAtMost(6) * 45L)
-        visible = true
-    }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(appTween(220)) + slideInVertically(appTween(250)) { it / 8 } + expandVertically(appTween(250)),
-        exit = fadeOut(appTween(120)),
-    ) {
+    ListEntryMotion(index) {
         Card(
             colors = CardDefaults.cardColors(containerColor = AppBackground),
             shape = RoundedCornerShape(16.dp),

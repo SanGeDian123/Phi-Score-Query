@@ -110,10 +110,17 @@ class FeedbackNotificationWorker(context: Context, params: WorkerParameters) : C
     override suspend fun doWork(): Result {
         val repository = AppRepository(applicationContext, BuildConfig.API_BASE_URL)
         if (!repository.hasSession) return Result.success()
-        return try {
+        var feedbackFailed = false
+        try {
             FeedbackNotificationManager.publish(applicationContext, repository.feedbackList(notifications = true))
-            Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { Result.retry() }
+        catch (_: Exception) { feedbackFailed = true }
+        try {
+            repository.publishSponsorThanks()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) {
+            // Older/app-only deployments may not have this optional route yet.
+        }
+        return if (feedbackFailed) Result.retry() else Result.success()
     }
 }

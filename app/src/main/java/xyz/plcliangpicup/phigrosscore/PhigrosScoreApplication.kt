@@ -11,20 +11,20 @@ import java.util.concurrent.TimeUnit
 import xyz.plcliangpicup.phigrosscore.data.CachedImageTransition
 import xyz.plcliangpicup.phigrosscore.data.ResourceHttp
 import xyz.plcliangpicup.phigrosscore.data.ArtworkPreviewDeadline
+import xyz.plcliangpicup.phigrosscore.data.SharedAssetRequests
 
 class PhigrosScoreApplication : Application(), ImageLoaderFactory {
+    private val artworkMemory by lazy { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+    private val artworkCache by lazy {
+        DiskCache.Builder()
+            .directory(cacheDir.resolve("artwork_cache"))
+            .maxSizeBytes(384L * 1024L * 1024L)
+            .build()
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache {
-            MemoryCache.Builder(this)
-                .maxSizePercent(0.25)
-                .build()
-        }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(cacheDir.resolve("artwork_cache"))
-                .maxSizeBytes(384L * 1024L * 1024L)
-                .build()
-        }
+        .memoryCache { artworkMemory }
+        .diskCache { artworkCache }
         .respectCacheHeaders(false)
         .allowRgb565(true)
         .transitionFactory(CachedImageTransition)
@@ -38,6 +38,10 @@ class PhigrosScoreApplication : Application(), ImageLoaderFactory {
                 .retryOnConnectionFailure(true)
                 .build()
         }
-        .components { add(ArtworkPreviewDeadline()); add(SvgDecoder.Factory()) }
+        .components {
+            add(SharedAssetRequests())
+            add(ArtworkPreviewDeadline(memory = { artworkMemory }) { artworkCache })
+            add(SvgDecoder.Factory())
+        }
         .build()
 }

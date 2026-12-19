@@ -139,4 +139,24 @@ class RankingImageNavigationTest {
         compose.onNodeWithText("生成 P30 图片").performClick()
         compose.runOnIdle { assertEquals(B30ImageStyle.PHI_PLUGIN, generatedStyle) }
     }
+
+    @Test fun noiseThemeIsSelectableOnB30AndHiddenOnP30() {
+        var selected: B30ImageStyle? = null
+        compose.setContent {
+            var style by remember { mutableStateOf(B30ImageStyle.CLASSIC) }
+            PhigrosScoreTheme(false) {
+                ImagePage(
+                    AppUiState(showImagePagerGuide = false, b30ImageStyle = style), {}, {}, {},
+                    onStyleChange = { style = it; selected = it },
+                    onOpenDrawer = {}, onDismissGuide = {},
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("展开样式列表").performClick()
+        compose.onNodeWithText("噪域").performClick()
+        compose.runOnIdle { assertEquals(B30ImageStyle.NOISE_DOMAIN, selected) }
+        compose.onNodeWithTag("image-tab-1").performClick()
+        compose.onNodeWithContentDescription("展开样式列表").performClick()
+        compose.onNodeWithText("噪域").assertDoesNotExist()
+    }
 }

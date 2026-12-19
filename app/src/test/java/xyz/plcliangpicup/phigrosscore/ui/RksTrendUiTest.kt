@@ -24,7 +24,7 @@ import java.time.Instant
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RksTrendUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val output = File("C:/Users/Administrator/Documents/Phigros App/design-previews/rks-trend")
+    private val output = File(System.getProperty("psq.preview") ?: "../design-previews/rks-trend")
 
     private fun history(): RksHistoryResponse {
         val values = listOf(15.4216,15.4463,15.5048,15.5421,15.5684,15.5612,15.6238,15.6781,15.7029,15.7840,15.8612,15.8476)
@@ -59,6 +59,19 @@ class RksTrendUiTest {
         output.mkdirs()
         File(output, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
+    }
+
+    @Test fun allRangeDrawsMoreThanThreeThousandRecords() {
+        val now = System.currentTimeMillis()
+        val rows = List(6407) { i ->
+            RksHistoryItem(16.0 - i / 10000.0, .0001, Instant.ofEpochMilli(now - 60000L * i).toString())
+        }
+        render(state().copy(rksTrendRange = RksTrendRange.ALL,
+            rksHistory = RksHistoryResponse(rows, rows.size, 16.0, 16.0)))
+        compose.onNodeWithTag("rks-trend-chart").assertIsDisplayed()
+        compose.onNodeWithContentDescription("6407 条记录", substring = true).assertExists()
+        compose.onNodeWithTag("rks-trend-page").performScrollToNode(hasText("6407 条记录"))
+        compose.onNodeWithText("6407 条记录").assertIsDisplayed()
     }
 
     @Test fun overviewGuideAndLargeNumberOpenTrendAndGuideStaysDismissed() {
@@ -142,7 +155,7 @@ class RksTrendUiTest {
 }
 
 @Composable
-private fun RksPreviewShell(initial: AppUiState) {
+internal fun RksPreviewShell(initial: AppUiState) {
     var state by remember { mutableStateOf(initial) }
     MainShell(
         state = state, snackbar = remember { SnackbarHostState() },

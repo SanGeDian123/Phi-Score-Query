@@ -16,6 +16,18 @@ class SecureSessionStore(context: Context) {
     private val alias = "phigros_score_session_v1"
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
+    // Only the cache namespace is memoized. Authentication still reads the current session.
+    private val owner = SessionCacheOwner()
+
+    internal fun cacheOwner(): String? = owner.resolve(preferences.getString(KEY_TOKEN, null)) { encrypted ->
+        runCatching {
+            val payload = decrypt(encrypted).split('.').getOrNull(1) ?: return@runCatching null
+            val bytes = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP)
+            org.json.JSONObject(String(bytes, Charsets.UTF_8)).getString("sub")
+                .takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,160}")) }
+        }.getOrNull()
+    }
+
     fun hasSession(): Boolean = preferences.contains(KEY_TOKEN)
     fun hasStoredSessionToken(): Boolean = preferences.contains(KEY_SESSION_TOKEN)
 
@@ -98,5 +110,20 @@ class SecureSessionStore(context: Context) {
         const val KEY_EXPIRES_AT = "expires_at"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_SIZE = 12
+    }
+}
+
+// Key by the encrypted preference itself so a rotation or account change invalidates the entry.
+internal class SessionCacheOwner {
+    private var entry: Pair<String, String>? = null
+
+    @Synchronized
+    fun resolve(encrypted: String?, decode: (String) -> String?): String? {
+        if (encrypted != null) entry?.let { if (it.first == encrypted) return it.second }
+        entry = null
+        if (encrypted == null) return null
+        val subject = decode(encrypted) ?: return null
+        entry = encrypted to subject
+        return subject
     }
 }

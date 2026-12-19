@@ -1,0 +1,31 @@
+.psq-modern[data-theme=dark]{--accent:#76e7c7;--background:#0b0c0f;--surface:#191b20;--raised:#24262c;--outline:#303846;--text:#f5f7fa;--muted:#9aa5b5}
+.psq-modern .page .card,.psq-modern .rank-row{border-radius:18px}
+.psq-modern .feature-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px;background:transparent;padding:0}
+.psq-modern .feature-list .feature-row{background:var(--surface);border-radius:18px;padding:16px;min-width:0}
+.psq-modern .feature-list .feature-row:after{display:none}
+.psq-modern .feature-icon{background:color-mix(in srgb,var(--accent) 10%,transparent);border-radius:12px}
+.psq-beta .login-caption:after{content:' · Pre-0.9.8.3 测试版';color:var(--accent)}
+.psq-modern .bottom-nav{border-radius:28px;box-shadow:0 6px 26px #10183012}
+.psq-modern .bottom-nav .active{border-radius:22px;background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.psq-modern[data-theme=dark] .button.primary{color:#0b0c0f}
+.beta-page .card{padding:18px}
+.beta-page summary{cursor:pointer;font-weight:600}
+.beta-page details[open] summary{margin-bottom:16px}
+.beta-line,.beta-chart{display:flex;gap:10px;align-items:center;min-width:0}
+.beta-line{flex-wrap:wrap;justify-content:space-between}
+.beta-line .button{flex:1;padding:10px;overflow-wrap:anywhere}
+.beta-chart{text-align:left;color:var(--text);overflow-wrap:anywhere}
+.beta-chart>div:not(.art-placeholder){flex:1;min-width:0}
+.beta-chart .art,.beta-chart .art-placeholder{width:74px;height:48px;object-fit:cover;border-radius:10px;flex:none}
+.beta-chart small{display:block;color:var(--muted)}
+.beta-chart b{max-width:40%;font-size:14px}
+.bp-ban b{color:var(--danger)}.bp-pick b,.bp-random b{color:var(--accent)}
+.bp-fields,.bp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.bp-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,268px),1fr))}
+.beta-page input:not([type=checkbox]),.beta-page select{min-width:0;width:100%;border-radius:10px;border:1px solid var(--outline);background:var(--surface);color:var(--text);padding:11px}
+.beta-page input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;vertical-align:middle}
+.beta-page .bp-grid button{padding:10px;border:1px solid var(--outline)}
+@media(max-width:540px){.psq-modern .rank-row{gap:6px;padding:10px 6px}.psq-modern .rank-row .avatar{width:32px;height:32px}.psq-modern .rank-row .rank-name{min-width:0}.beta-page .card{padding:13px}.beta-chart .art,.beta-chart .art-placeholder{width:54px;height:40px}.beta-page{padding-inline:14px}.beta-page .subpage-header{margin-inline:-14px}}
+.beta-song{padding:0;border:none;background:transparent;text-align:left;color:var(--text);font-weight:600;overflow-wrap:anywhere}
+.beta-chart>.beta-target:not(.art-placeholder){flex:none;text-align:right}
+.beta-target .text-button{display:block;padding:3px 0 0;margin-left:auto}

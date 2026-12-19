@@ -1,10 +1,15 @@
 package xyz.plcliangpicup.phigrosscore.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 class CacheStore(private val context: Context, private val json: Json) {
     private val snapshotFile = File(context.filesDir, "cache/b30.json")
@@ -59,7 +64,26 @@ class CacheStore(private val context: Context, private val json: Json) {
     suspend fun saveImage(bytes: ByteArray, kind: RankingImageKind, timeRewind: Boolean = false, legacyRevision: String? = rewindRevision): File = withContext(Dispatchers.IO) {
         val destination = if (timeRewind) { if (kind == RankingImageKind.B30) rewindImageFor(legacyRevision) else rewindP30ImageFile }
         else if (kind == RankingImageKind.B30) imageFile else p30ImageFile
-        saveBytes(bytes, destination)
+        // Keep the PNG contract for gallery export and sharing, including offline use.
+        destination.parentFile?.mkdirs()
+        val temp = File.createTempFile("ranking-", ".tmp", destination.parentFile)
+        try {
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IOException("成绩图解码失败")
+            try {
+                temp.outputStream().buffered().use { stream ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                        throw IOException("成绩图保存失败")
+                    }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            Files.move(temp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            destination
+        } finally {
+            temp.delete()
+        }
     }
 
     suspend fun saveBestNImage(bytes: ByteArray): File = withContext(Dispatchers.IO) {

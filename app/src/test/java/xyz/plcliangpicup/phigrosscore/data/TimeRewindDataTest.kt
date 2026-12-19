@@ -14,9 +14,9 @@ import org.robolectric.annotation.Config
 class TimeRewindDataTest {
     private val context get() = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    @Test fun oldConstantsAreAnOverlayAndRemoteUpdatesKeepTheirNormalValues() {
+    @Test fun oldConstantsAreAnOverlayAndLocalSongsKeepTheirNormalValues() {
         val catalog = SongCatalog(context)
-        assertEquals(1037, catalog.rewindConstants.values.values.sumOf { it.size })
+        assertEquals(1045, catalog.rewindConstants.values.values.sumOf { it.size })
         assertEquals(16.4, catalog.rewindConstants.values["DesultorySignals.technoplanet"]!!["IN"]!!, 0.0)
         assertEquals(16.3, catalog.rewindConstants.values["ExoplanetaryMirage.かめりあ"]!!["IN"]!!, 0.0)
         val id = "Glaciaxion.SunsetRay"
@@ -26,9 +26,9 @@ class TimeRewindDataTest {
         val remote = RemoteSongInfo(id = id, name = "Glaciaxion", chartConstants = RemoteChartConstants(inLevel = 13.1))
         catalog.applyRemoteCatalog(RemoteSongCatalog("test", listOf(remote)))
         assertEquals(12.5, catalog[id]!!.chartConstants["IN"]!!, 0.0)
-        assertEquals(12.5, catalog.constantTableEntries().first { it.chart.difficulty == "IN" }.chart.chartConstant!!, 0.0)
+        assertEquals(12.5, catalog.constantTableEntries().first { it.song.id == id && it.chart.difficulty == "IN" }.chart.chartConstant!!, 0.0)
         catalog.timeRewindMode = false
-        assertEquals(13.1, catalog[id]!!.chartConstants["IN"]!!, 0.0)
+        assertEquals(before, catalog[id]!!.chartConstants["IN"]!!, 0.0)
         assertEquals(before, SongCatalog(context)[id]!!.chartConstants["IN"]!!, 0.0)
         assertFalse(SongCatalog(context).timeRewindMode)
     }
@@ -57,14 +57,17 @@ class TimeRewindDataTest {
         assertEquals(1.25, calculateTimeRewindRks(listOf(catalog.rewindConstants.record(glaciaxion)!!)), 1e-10)
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun rewindImagesNeverOverwriteNormalImageFiles() = runBlocking {
         val cache = CacheStore(context, Json { ignoreUnknownKeys = true })
-        val normal = cache.saveImage(byteArrayOf(1, 2), RankingImageKind.B30)
-        val rewind = cache.saveImage(byteArrayOf(3, 4), RankingImageKind.B30, timeRewind = true)
+        fun cover(name: String) = context.assets.open("covers/$name.webp").use { it.readBytes() }
+        val normal = cache.saveImage(cover("000"), RankingImageKind.B30)
+        val before = normal.readBytes()
+        val rewind = cache.saveImage(cover("001"), RankingImageKind.B30, timeRewind = true)
         assertNotEquals(normal, rewind)
         assertEquals("b19-p1-v2.png", rewind.name)
-        assertArrayEquals(byteArrayOf(1, 2), normal.readBytes())
-        assertArrayEquals(byteArrayOf(3, 4), rewind.readBytes())
+        assertArrayEquals(before, normal.readBytes())
+        assertFalse(before.contentEquals(rewind.readBytes()))
     }
 
     @Test fun p30ApiRejectsRewindBeforeNetworkAccess() = runBlocking {

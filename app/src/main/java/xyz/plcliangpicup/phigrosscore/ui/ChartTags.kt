@@ -72,12 +72,14 @@ internal class ChartTagUiStore(val repository: AppRepository, private val owner:
         repository.chartTagRequest("chart-tags/proposals", json.encodeToString(ChartTagProposal(songId, difficulty, name.trim(), dimension)), "POST")
         if (current()) onDone()
     }
-    fun loadAnalysis() = run {
+    fun loadAnalysis(prefetchArtwork: Boolean = true) = run {
         if (offline || !current()) return@run
         val result = json.decodeFromString<ComprehensiveAnalysis>(repository.chartTagRequest("analysis/comprehensive"))
         if (current()) {
             analysis = result; analysisCached = false; cache("analysis", result)
-            scope.launch {try {if(current())repository.prefetchAnalysisArtwork(result)}catch(e:CancellationException){throw e}catch(_:Exception){}}
+            if (prefetchArtwork) {
+                scope.launch {try {if(current())repository.prefetchAnalysisArtwork(result)}catch(e:CancellationException){throw e}catch(_:Exception){}}
+            }
         }
     }
     var imageProgress by mutableFloatStateOf(0f); private set
@@ -311,7 +313,7 @@ internal val LocalChartTags = staticCompositionLocalOf<ChartTagUiStore?> { null 
     } }
 }
 
-@Composable private fun AnalysisSongDetail(song: SongScoreResult, state: AppUiState, onBack: () -> Unit) {
+@Composable internal fun AnalysisSongDetail(song: SongScoreResult, state: AppUiState, onBack: () -> Unit) {
     val store = LocalChartTags.current ?: return
     val scope = rememberCoroutineScope()
     var file by remember(song.songId) { mutableStateOf(store.repository.cachedSongImage(song.songId, state.songScoreImageStyle).takeIf { it.exists() }) }

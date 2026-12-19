@@ -96,6 +96,18 @@ fn render_group(
         return Some(());
     }
 
+    // usvg wraps a sliced image in a clip + transform. A portrait background can
+    // extend far beyond each render strip. Bound just that image's temporary
+    // layer and clip mask, leaving filter, vector and mask groups untouched.
+    if group.filters().is_empty() && group.mask().is_none() && group.clip_path().is_some()
+        && matches!(group.children(), [usvg::Node::Group(inner)]
+            if !inner.should_isolate() && matches!(inner.children(), [usvg::Node::Image(_)]))
+        && ibbox.height() > pixmap.height()
+    {
+        let visible = tiny_skia::IntRect::from_xywh(0, 0, pixmap.width(), pixmap.height())?;
+        ibbox = ibbox.intersect(&visible)?;
+    }
+
     let shift_ts = {
         // Original shift.
         let mut dx = bbox.x();

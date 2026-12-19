@@ -2,15 +2,10 @@ import { chartRks, best, difficulties, type Score, type Snapshot, type Song } fr
 import oldConstants from './time-rewind-constants.json';
 
 export const releaseNotes = [
-  '优化了综合分析数据的计算规则；',
-  '单曲页面新增曲目上线版本信息；',
-  '单曲页面支持按条件、标签筛选谱面；',
-  '开字母、猜曲绘玩法优化，开字母支持设置默认曲目数；',
-  '排行榜展示上限提升至前5,000名；',
-  '每日签到新增“签到时间”排行榜；',
-  '优化了使用体验与BP30成绩图的出图速度；',
-  '优化了使用体验，修复了部分已知问题；',
-  '欢迎加入QQ交流群：1138504500，获得最新安装包。',
+  'B30 新增“噪域”和“Legacy”样式；',
+  '新增推分建议和 Ban & Pick；',
+  '排行榜支持快捷举报；',
+  '更新页面样式，优化使用体验。'
 ];
 const constants = oldConstants as Record<string, Record<string, number>>;
 export function rewindSongs(songs: Song[]): Song[] {

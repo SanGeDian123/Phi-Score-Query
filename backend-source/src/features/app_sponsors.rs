@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/app/sponsors", get(public_roster))
         .route("/app/sponsors/me", get(my_sponsor_settings).put(update_my_sponsor_settings))
+        .route("/app/sponsors/me/thanks", get(my_sponsor_thanks))
         .route("/admin/sponsors", get(admin_roster).put(update_roster))
         .layer(DefaultBodyLimit::max(128 * 1024))
 }
@@ -55,6 +56,25 @@ fn signed_in_user(auth: &BearerAuthState) -> Result<&str, AppError> {
         BearerAuthState::Valid(ctx) => Ok(&ctx.claims.sub),
         _ => Err(AppError::Auth("请先登录".into())),
     }
+}
+
+async fn sponsor_thanks_for(pool: &SqlitePool, user: &str) -> Result<Vec<String>, AppError> {
+    sqlx::query_scalar(
+        "SELECT n.event_id FROM afd_sponsor_thanks n
+         JOIN afd_orders o ON o.trade=n.trade AND o.account=n.account
+         JOIN user_profile p ON p.user_hash=n.account
+         WHERE n.account=? AND o.state='granted' AND o.verified=1 AND p.is_sponsor=1
+           AND n.created>=unixepoch()-604800
+         ORDER BY n.created DESC, n.event_id LIMIT 32",
+    ).bind(user).fetch_all(pool).await.map_err(db_error)
+}
+
+async fn my_sponsor_thanks(
+    State(state): State<AppState>,
+    Extension(auth): Extension<BearerAuthState>,
+) -> Result<Response, AppError> {
+    let user = signed_in_user(&auth)?;
+    Ok(no_store(sponsor_thanks_for(pool(&state)?, user).await?))
 }
 
 async fn my_sponsor_settings(
@@ -130,10 +150,32 @@ fn no_store(data: impl Serialize) -> Response {
 }
 
 async fn public_roster(State(state): State<AppState>) -> Result<Response, AppError> {
-    let roster = read_roster(pool(&state)?).await?;
     Ok(no_store(PublicSponsors {
-        names: roster.names,
+        names: public_roster_names(pool(&state)?).await?,
     }))
+}
+
+async fn public_roster_names(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
+    let mut names = read_roster(pool).await?.names;
+    // Only orders submitted under automatic processing can contribute a name.
+    // Public account visibility is independent of the sponsor badge setting.
+    let auto_names = sqlx::query_scalar::<_, String>(
+        "SELECT p.nickname FROM afd_orders o
+         JOIN user_profile p ON p.user_hash=o.account
+         WHERE o.state='granted' AND o.verified=1 AND o.fresh=1 AND o.automatic=1
+           AND p.is_public=1 AND p.is_sponsor=1 AND p.nickname IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM publicly_restricted_users r WHERE r.user_hash=p.user_hash)
+         GROUP BY p.user_hash ORDER BY MIN(o.trade), p.user_hash",
+    ).fetch_all(pool).await.map_err(db_error)?;
+    let mut seen: HashSet<String> = names.iter().cloned().collect();
+    for raw in auto_names {
+        let name = raw.trim();
+        if !name.is_empty() && name.chars().count() <= MAX_NAME_LENGTH
+            && !name.chars().any(char::is_control) && seen.insert(name.to_owned()) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
 }
 
 async fn admin_roster(
@@ -212,6 +254,52 @@ mod tests {
     use super::*;
     use crate::features::stats::storage::StatsStorage;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn thanks_are_private_and_exclude_revoked_and_old_events() {
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(":memory:");
+        let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
+        sqlx::raw_sql(crate::features::afdian::SCHEMA).execute(&db).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE user_profile(user_hash TEXT PRIMARY KEY,is_sponsor INTEGER);
+            INSERT INTO user_profile VALUES('a',1),('b',1);
+            INSERT INTO afd_orders(trade,account,state,verified) VALUES
+              ('1','a','granted',1),('2','a','revoked',1),('3','a','granted',1),
+              ('4','b','granted',1),('5','a','granted',0),('6','a','granted',1);
+            INSERT INTO afd_sponsor_thanks(trade,account,event_id,created) VALUES
+              ('1','a','mine',unixepoch()),('2','a','revoked',unixepoch()),
+              ('3','a','expired',unixepoch()-604801),('4','b','other',unixepoch()),
+              ('5','a','unverified',unixepoch());").execute(&db).await.unwrap();
+        assert_eq!(sponsor_thanks_for(&db,"a").await.unwrap(), ["mine"]);
+        assert_eq!(sponsor_thanks_for(&db,"b").await.unwrap(), ["other"]);
+        assert!(sponsor_thanks_for(&db,"stranger").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn automatic_public_roster_is_deduplicated_and_respects_privacy_and_revocation() {
+        let path = std::env::temp_dir().join(format!("psq-auto-roster-{}.sqlite", Uuid::now_v7()));
+        let db = StatsStorage::connect_sqlite(path.to_str().unwrap(), false).await.unwrap();
+        db.init_schema().await.unwrap();
+        save_roster(&db.pool, SponsorRoster { revision: 0, names: vec!["Manual".into(), "AlsoManual".into()] }).await.unwrap();
+        sqlx::query("INSERT INTO user_profile (user_hash,nickname,is_public,is_sponsor,created_at,updated_at) VALUES
+            ('ok','Public',1,1,'',''),('duplicate','AlsoManual',1,1,'',''),
+            ('hidden','Private',0,1,'',''),('prev','Historical',1,1,'',''),
+            ('pending','NotYet',1,1,'',''),('unverified','Unverified',1,1,'','')")
+            .execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT INTO afd_orders (trade,state,verified,fresh,automatic,account) VALUES
+            ('1','granted',1,1,1,'ok'),('2','granted',1,1,1,'ok'),
+            ('3','granted',1,1,1,'duplicate'),('4','granted',1,1,1,'hidden'),
+            ('5','granted',1,1,0,'prev'),('6','review',1,1,1,'pending'),
+            ('7','granted',0,1,1,'unverified')")
+            .execute(&db.pool).await.unwrap();
+        assert_eq!(public_roster_names(&db.pool).await.unwrap(), ["Manual", "AlsoManual", "Public"]);
+        sqlx::query("UPDATE afd_orders SET state='revoked' WHERE trade='1'").execute(&db.pool).await.unwrap();
+        assert_eq!(public_roster_names(&db.pool).await.unwrap(), ["Manual", "AlsoManual", "Public"]);
+        sqlx::query("UPDATE afd_orders SET state='revoked' WHERE trade='2'").execute(&db.pool).await.unwrap();
+        assert_eq!(public_roster_names(&db.pool).await.unwrap(), ["Manual", "AlsoManual"]);
+        assert_eq!(read_roster(&db.pool).await.unwrap().names, ["Manual", "AlsoManual"]);
+        db.pool.close().await;
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[tokio::test]
     async fn public_sponsor_highlights_follow_account_visibility_and_never_reveal_anonymous_checkins() {

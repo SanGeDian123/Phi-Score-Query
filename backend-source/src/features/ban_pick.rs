@@ -54,11 +54,27 @@ struct Rules {
     levels: Vec<String>,
     min_constant: f32,
     max_constant: f32,
+    #[serde(default)]
+    song_ids: Option<std::collections::BTreeSet<String>>,
     min_version: Option<String>,
     max_version: Option<String>,
     sample: Option<usize>,
     random_count: usize,
     random_levels: Vec<String>,
+    #[serde(default)]
+    random_scope: Option<DrawScope>,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DrawScope {
+    levels: Vec<String>,
+    min_constant: f32,
+    max_constant: f32,
+    #[serde(default)]
+    song_ids: Option<std::collections::BTreeSet<String>>,
+    min_version: Option<String>,
+    max_version: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +84,8 @@ struct Chart {
     level: String,
     constant: f32,
     version: Option<String>,
+    #[serde(default, rename = "drawOnly")]
+    draw_only: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -96,6 +114,27 @@ fn version(v: &str) -> Option<[u32; 3]> {
     parts.try_into().ok()
 }
 impl Rules {
+    fn can_draw(&self, chart: &Chart) -> bool {
+        let Some(scope) = &self.random_scope else {
+            return self.random_levels.contains(&chart.level);
+        };
+        let v = chart.version.as_deref().and_then(version);
+        scope
+            .song_ids
+            .as_ref()
+            .is_none_or(|ids| ids.contains(&chart.id))
+            && scope.levels.contains(&chart.level)
+            && (scope.min_constant..=scope.max_constant).contains(&chart.constant)
+            && scope
+                .min_version
+                .as_deref()
+                .is_none_or(|lo| v.is_some_and(|n| Some(n) >= version(lo)))
+            && scope
+                .max_version
+                .as_deref()
+                .is_none_or(|hi| v.is_some_and(|n| Some(n) <= version(hi)))
+    }
+
     fn validate(&self) -> Result<(), AppError> {
         if !(2..=8).contains(&self.players)
             || self.bans > 32
@@ -104,12 +143,13 @@ impl Rules {
             || self.random_count > 32
         {
             return Err(invalid(
-                "人数须为 2–8，每人禁选及随机补曲数须为 0–32，禁选数不能同时为零",
+                "人数须为 2–8，每人禁选及随机抽曲数须为 0–32，禁选数不能同时为零",
             ));
         }
         if self.levels.is_empty()
             || self.levels.iter().any(|v| !LEVELS.contains(&v.as_str()))
             || self.random_count > 0
+                && self.random_scope.is_none()
                 && (self.random_levels.is_empty()
                     || self.random_levels.iter().any(|v| !self.levels.contains(v)))
         {
@@ -134,7 +174,37 @@ impl Rules {
     }
     fn build_pool(&self, catalog: &SongCatalog) -> Result<Vec<Chart>, AppError> {
         self.validate()?;
+        if let Some(scope) = &self.random_scope {
+            let draw = Rules {
+                levels: scope.levels.clone(),
+                min_constant: scope.min_constant,
+                max_constant: scope.max_constant,
+                song_ids: scope.song_ids.clone(),
+                min_version: scope.min_version.clone(),
+                max_version: scope.max_version.clone(),
+                sample: None,
+                random_count: 0,
+                random_scope: None,
+                ..self.clone()
+            };
+            draw.validate()?;
+            if self.random_count == 0 || !self.random_levels.is_empty() {
+                return Err(invalid("自定义抽曲规则无效"));
+            }
+        }
+        for ids in [
+            self.song_ids.as_ref(),
+            self.random_scope.as_ref().and_then(|s| s.song_ids.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if ids.is_empty() || ids.iter().any(|id| !catalog.by_id.contains_key(id)) {
+                return Err(invalid("指定曲目为空或已不在曲库中，请重新选择"));
+            }
+        }
         let mut charts = vec![];
+        let mut extra = vec![];
         let low = self.min_version.as_deref().and_then(version);
         let high = self.max_version.as_deref().and_then(version);
         for song in catalog.by_id.values() {
@@ -144,22 +214,74 @@ impl Rules {
                 let level = LEVELS[i];
                 let release = RELEASES.get(&song.id).map(|r| &r[i]);
                 let v = release.and_then(|s| version(s));
-                if constant <= 0.0
-                    || !(self.min_constant..=self.max_constant).contains(&constant)
-                    || !self.levels.iter().any(|s| s == level)
-                    || low.is_some_and(|l| v.is_none_or(|n| n < l))
-                    || high.is_some_and(|h| v.is_none_or(|n| n > h))
-                {
+                if constant <= 0.0 || !constant.is_finite() {
                     continue;
                 }
-                charts.push(Chart {
+                let in_bp = self
+                    .song_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&song.id))
+                    && (self.min_constant..=self.max_constant).contains(&constant)
+                    && self.levels.iter().any(|s| s == level)
+                    && low.is_none_or(|l| v.is_some_and(|n| n >= l))
+                    && high.is_none_or(|h| v.is_some_and(|n| n <= h));
+                let chart = Chart {
                     id: song.id.clone(),
                     name: song.name.clone(),
                     level: level.into(),
                     constant,
                     version: release.cloned(),
-                });
+                    draw_only: !in_bp,
+                };
+                if in_bp {
+                    charts.push(chart);
+                } else if self.random_scope.is_some() && self.can_draw(&chart) {
+                    extra.push(chart);
+                }
             }
+        }
+        if self.random_scope.is_some() {
+            let size = self.sample.unwrap_or(charts.len());
+            let manual = self.players * (self.bans + self.picks);
+            let eligible = extra.len() + charts.iter().filter(|c| self.can_draw(c)).count();
+            if size > charts.len()
+                || size < manual
+                || eligible < self.random_count
+                || charts.len() + extra.len() < manual + self.random_count
+            {
+                return Err(invalid("候选谱面不足，请扩大 BP 或随机抽曲范围"));
+            }
+            if self.sample.is_some() {
+                let mut rng = rand::thread_rng();
+                charts.shuffle(&mut rng);
+                // Enough non-overlapping slots must stay in the sampled BP pool.
+                let required = (manual + self.random_count).saturating_sub(eligible);
+                let mut saved = 0;
+                for i in 0..charts.len() {
+                    if saved == required {
+                        break;
+                    }
+                    if !self.can_draw(&charts[i]) {
+                        charts.swap(saved, i);
+                        saved += 1;
+                    }
+                }
+                charts[saved..].shuffle(&mut rng);
+                for mut c in charts.drain(size..) {
+                    if self.can_draw(&c) {
+                        c.draw_only = true;
+                        extra.push(c);
+                    }
+                }
+            }
+            charts.extend(extra);
+            charts.sort_by(|a, b| {
+                a.name
+                    .cmp(&b.name)
+                    .then(a.id.cmp(&b.id))
+                    .then(a.constant.total_cmp(&b.constant))
+            });
+            return Ok(charts);
         }
         let size = self.sample.unwrap_or(charts.len());
         if size > charts.len() || size < self.players * (self.bans + self.picks) + self.random_count
@@ -175,7 +297,7 @@ impl Rules {
             .into_iter()
             .partition(|c| self.random_levels.contains(&c.level));
         if eligible.len() < self.random_count {
-            return Err(invalid("随机补曲范围内的谱面不足"));
+            return Err(invalid("随机抽曲范围内的谱面不足"));
         }
         let mut rest = eligible.split_off(self.random_count);
         rest.extend(others);
@@ -221,6 +343,27 @@ impl Progress {
         }
         stage
     }
+    // Each accepted action advances the revision once. A final automatic draw
+    // shares the revision of the last move and is never an independent action.
+    fn can_rebase(&self, phase: &str, seat: usize, revision: i64, input: &Action) -> bool {
+        if input.revision < 0 || input.revision > revision || input.kind != phase {
+            return false;
+        }
+        let missed = (revision - input.revision) as usize;
+        match phase {
+            "ban" | "pick" => {
+                let Some(start) = self.moves.len().checked_sub(missed) else {
+                    return false;
+                };
+                self.moves[start..]
+                    .iter()
+                    .all(|m| m.kind == phase && m.seat != seat)
+            }
+            "confirm" => missed <= self.confirmed.len() && !self.confirmed.contains(&seat),
+            _ => false,
+        }
+    }
+
     fn submit(
         &mut self,
         charts: &[Chart],
@@ -254,7 +397,7 @@ impl Progress {
         }
         let slot = input
             .slot
-            .filter(|&s| s < charts.len())
+            .filter(|&s| s < charts.len() && !charts[s].draw_only)
             .ok_or_else(|| invalid("谱面不在候选池中"))?;
         let mut used: HashSet<_> = self.moves.iter().map(|m| m.slot).collect();
         if !used.insert(slot) {
@@ -263,11 +406,11 @@ impl Progress {
         let mut random: Vec<_> = charts
             .iter()
             .enumerate()
-            .filter(|(i, c)| !used.contains(i) && self.rules.random_levels.contains(&c.level))
+            .filter(|(i, c)| !used.contains(i) && self.rules.can_draw(c))
             .map(|(i, _)| i)
             .collect();
         if random.len() < self.rules.random_count {
-            return Err(invalid("该谱面须留给随机补曲"));
+            return Err(invalid("该谱面须留给随机抽曲"));
         }
         self.moves.push(Move {
             seat,
@@ -295,6 +438,8 @@ impl Progress {
 struct Create {
     #[serde(rename = "requestId")]
     request_id: String,
+    #[serde(rename = "hostNickname")]
+    host_nickname: Option<String>,
     rules: Rules,
     starts: i64,
     ends: i64,
@@ -426,10 +571,15 @@ impl Row {
         let p: Progress = unpack(&self.progress)?;
         let (seat, names, host_role, phase) = match unpack::<StoredRoster>(&self.members)? {
             StoredRoster::StaffRoom(roster) => {
-                let seat = if uid == self.host {
-                    Some(0)
+                let seat =
+                    player_seat(&roster.players, uid).or_else(|| (uid == self.host).then_some(0));
+                // Older clients only know staff roles. Send the player role only to the participating host.
+                let role = if uid == self.host && seat != Some(0) {
+                    Some("player")
+                } else if player_seat(&roster.players, &self.host).is_none() {
+                    Some("referee")
                 } else {
-                    player_seat(&roster.players, uid)
+                    None
                 };
                 let phase = p.phase(roster.players.len(), now(), self.starts, self.ends);
                 let names = roster
@@ -437,7 +587,7 @@ impl Row {
                     .into_iter()
                     .map(|p| p.nickname)
                     .collect::<Vec<_>>();
-                (seat, names, Some("referee"), phase)
+                (seat, names, role, phase)
             }
             StoredRoster::Legacy(members) => {
                 let seat = members.iter().position(|m| m == uid).map(|i| i + 1);
@@ -516,7 +666,14 @@ async fn create(
         .await
         .map_err(|_| AppError::Internal("密码处理失败".into()))?
     };
-    let members = pack(&RoomRoster { players: vec![] })?;
+    let mut players = Vec::new();
+    if let Some(name) = req.host_nickname {
+        players.push(Player {
+            user: uid.to_owned(),
+            nickname: nickname(&name, 1)?,
+        });
+    }
+    let members = pack(&RoomRoster { players })?;
     let progress = pack(&Progress {
         rules: req.rules,
         moves: vec![],
@@ -564,9 +721,6 @@ async fn join(
     let uid = user(&b)?;
     let pool = storage(&s)?;
     let row = read(pool, &code, true).await?;
-    if uid == row.host {
-        return Err(AppError::Forbidden("房间创建者不能以选手身份入座".into()));
-    }
     let StoredRoster::StaffRoom(mut roster) = unpack(&row.members)? else {
         return Err(invalid("旧规则房间已归档"));
     };
@@ -576,6 +730,9 @@ async fn join(
     let p: Progress = unpack(&row.progress)?;
     if row.ends <= now() || roster.players.len() >= p.rules.players {
         return Err(invalid("房间已满或已截止"));
+    }
+    if uid == row.host {
+        return Err(AppError::Forbidden("裁判不能以选手身份入座".into()));
     }
     let nickname = nickname(&req.nickname, roster.players.len() + 1)?;
     if roster
@@ -632,34 +789,43 @@ async fn action(
 ) -> Reply {
     let uid = user(&b)?;
     let pool = storage(&s)?;
-    let row = read(pool, &code, true).await?;
-    if uid == row.host {
-        return Err(AppError::Forbidden("房间创建者不能提交选手操作".into()));
-    }
+
+    let mut row = read(pool, &code, true).await?;
     let StoredRoster::StaffRoom(roster) = unpack(&row.members)? else {
         return Err(invalid("旧规则房间已归档"));
     };
     let seat = player_seat(&roster.players, uid)
         .ok_or_else(|| AppError::Forbidden("请先加入房间".into()))?;
-    let stale = || AppError::Conflict("房间已更新，请重新选择".into());
-    if req.revision != row.revision {
-        return Err(stale());
+    // The chart pool and seats are fixed once all players have joined.
+    let charts: Vec<Chart> = unpack(&row.charts)?;
+    loop {
+        let mut p: Progress = unpack(&row.progress)?;
+        let phase = p.phase(roster.players.len(), now(), row.starts, row.ends);
+        if req.revision != row.revision && !p.can_rebase(phase, seat, row.revision, &req) {
+            return Err(AppError::Conflict(
+                "阶段或你的提交记录已变化，请刷新后重试".into(),
+            ));
+        }
+        p.submit(&charts, seat, phase, &req)?;
+        let result = sqlx::query(
+            "UPDATE bp_rooms SET progress=?,revision=revision+1 WHERE code=? AND revision=? AND ends>?",
+        )
+        .bind(pack(&p)?)
+        .bind(&code)
+        .bind(row.revision)
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(db)?;
+        if result.rows_affected() == 1 {
+            return read(pool, &code, false).await?.view(uid);
+        }
+        // A competing write won. Revalidate on the new state, never replay our old JSON.
+        // Only strictly advancing revisions in this finite phase can retry.
+        let latest = read(pool, &code, false).await?;
+        if latest.revision <= row.revision || latest.members != row.members {
+            return Err(AppError::Conflict("房间已截止或成员已变化，请刷新".into()));
+        }
+        row = latest;
     }
-    let mut p: Progress = unpack(&row.progress)?;
-    let phase = p.phase(roster.players.len(), now(), row.starts, row.ends);
-    p.submit(&unpack::<Vec<Chart>>(&row.charts)?, seat, phase, &req)?;
-    let result = sqlx::query(
-        "UPDATE bp_rooms SET progress=?,revision=revision+1 WHERE code=? AND revision=? AND ends>?",
-    )
-    .bind(pack(&p)?)
-    .bind(&code)
-    .bind(req.revision)
-    .bind(now())
-    .execute(pool)
-    .await
-    .map_err(db)?;
-    if result.rows_affected() == 0 {
-        return Err(stale());
-    }
-    read(pool, &code, false).await?.view(uid)
 }

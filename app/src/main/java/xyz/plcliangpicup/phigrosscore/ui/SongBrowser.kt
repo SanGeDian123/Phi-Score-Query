@@ -12,6 +12,13 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -113,12 +120,22 @@ internal fun browseSongCharts(
     return entries.sortedWith(primaryOrder.thenBy { it.song.name }.thenBy { it.song.id }.thenBy { it.chart.difficulty })
 }
 
+// Keep just the default ordering across page switches, never a screen or its image requests.
+internal class SongIndex(private val source: List<ConstantTableEntry>) {
+    val defaultEntries by lazy { browseSongCharts(source, "", emptySet(), SongBrowserFilters(), null) }
+    val levels by lazy {
+        source.mapNotNull { it.chart.chartConstant?.takeIf { value -> value.isFinite() && value > 0 } }
+            .distinct().sortedDescending().groupBy(Double::toInt)
+    }
+}
+
 @Composable
 internal fun UnifiedSongPage(
     state: AppUiState,
     onOpenSong: (String) -> SongScoreResult?,
     onEnsureSongImage: (SongScoreResult) -> Unit,
     onGenerateSongImage: (SongScoreResult) -> Unit,
+    index: SongIndex = remember(state.constantTableEntries) { SongIndex(state.constantTableEntries) },
 ) {
     val store = LocalChartTags.current
     val tagCatalog = store?.catalog?.takeIf { store.available && !state.timeRewindMode && store.summary != null }
@@ -152,7 +169,8 @@ internal fun UnifiedSongPage(
     val remoteIds = remoteResults?.takeIf { it.first == needle }?.second.orEmpty()
     val source = state.constantTableEntries
     val entries = remember(source, needle, remoteIds, filters, tagSummary) {
-        browseSongCharts(source, needle, remoteIds, filters, tagSummary)
+        if (needle.isEmpty() && filters == SongBrowserFilters()) index.defaultEntries
+        else browseSongCharts(source, needle, remoteIds, filters, tagSummary)
     }
     val selected = selectedId?.let(onOpenSong)
     if (selected != null) {
@@ -172,18 +190,16 @@ internal fun UnifiedSongPage(
 
     val groups = remember(entries, chartView, filters.order) {
         val visibleEntries = if (chartView) entries else entries.distinctBy { it.song.id }
+        val labels = mutableMapOf<Double?, String>()
         visibleEntries.groupBy { entry ->
             when {
                 filters.order.byVersion -> entry.song.release?.let { "v${it.version}" } ?: "上线版本未知"
-                chartView -> "%.1f".format(entry.chart.chartConstant)
+                chartView -> labels.getOrPut(entry.chart.chartConstant) { "%.1f".format(entry.chart.chartConstant) }
                 else -> null
             }
         }
     }
-    val constantsByLevel = remember(source) {
-        source.mapNotNull { it.chart.chartConstant?.takeIf { value -> value.isFinite() && value > 0 } }
-            .distinct().sortedDescending().groupBy(Double::toInt)
-    }
+    val constantsByLevel = index.levels
     val quickLevels = remember(constantsByLevel) { constantsByLevel.keys.toList() }
     fun selectLevel(level: Int?) {
         filters = filters.copy(constantLevel = level, constant = null)
@@ -192,28 +208,67 @@ internal fun UnifiedSongPage(
 
     val activeCount = filters.activeCount(tagCatalog != null)
     Column(Modifier.fillMaxSize()) {
-        PageHeader("单曲")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(chartView, { chartView = true }, label = { Text("谱面") }, modifier = Modifier.padding(end = 6.dp))
-            FilterChip(!chartView, { chartView = false }, label = { Text("曲目") })
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { showFilters = true }) {
-                Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (activeCount == 0) "筛选" else "筛选 · $activeCount")
+        if (!state.newUiEnabled) {
+            PageHeader("单曲")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(chartView, { chartView = true }, label = { Text("谱面") }, modifier = Modifier.padding(end = 6.dp))
+                FilterChip(!chartView, { chartView = false }, label = { Text("曲目") })
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { showFilters = true }) {
+                    Icon(Icons.Default.FilterList, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (activeCount == 0) "筛选" else "筛选 · $activeCount")
+                }
+            }
+            OutlinedTextField(query, { query = it; resetScroll() },
+                label = { Text("搜索曲目") }, placeholder = { Text("曲名、别名、曲师或 ID") },
+                singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        } else {
+            PageHeader("单曲") {
+                TextButton(onClick = { showFilters = true }) {
+                    Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (activeCount == 0) "筛选" else "筛选 · $activeCount")
+                }
+            }
+            TextField(
+                query,
+                { query = it; resetScroll() },
+                placeholder = { Text("曲名、别名、曲师或 ID") },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "搜索曲目") },
+                trailingIcon = if (query.isEmpty()) null else ({
+                    IconButton(onClick = { query = ""; resetScroll() }) {
+                        Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                    }
+                }),
+                shape = MaterialTheme.shapes.medium,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = AppSurface, unfocusedContainerColor = AppSurface,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = AppPageHorizontalPadding),
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = AppPageHorizontalPadding, vertical = 10.dp)
+                .clip(MaterialTheme.shapes.medium).background(AppSurfaceRaised).padding(4.dp).selectableGroup()) {
+                listOf("谱面", "曲目").forEachIndexed { index, label ->
+                    val selected = chartView == (index == 0)
+                    val surface by androidx.compose.animation.animateColorAsState(
+                        if (selected) AppSurface else Color.Transparent, appTween(150), label = "browser-tab")
+                    Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(MaterialTheme.shapes.small)
+                        .background(surface)
+                        .selectable(selected, role = Role.Tab, onClick = { chartView = index == 0 }),
+                        contentAlignment = Alignment.Center) {
+                        Text(label, color = if (selected) AppAccent else AppTextMuted,
+                            style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
-        OutlinedTextField(
-            query,
-            { query = it; resetScroll() },
-            label = { Text("搜索曲目") },
-            placeholder = { Text("曲名、别名、曲师或 ID") },
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        )
+        val inset = if (state.newUiEnabled) AppPageHorizontalPadding else 16.dp
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = inset),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item {
@@ -231,17 +286,24 @@ internal fun UnifiedSongPage(
                 )
             }
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).tabContentMotion(if (chartView) 0 else 1)) {
             val columns = if (maxWidth >= 1_000.dp) 3 else if (maxWidth >= 600.dp) 2 else 1
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 state = if (chartView) chartList else songList,
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = inset, end = inset, top = if (state.newUiEnabled) 4.dp else 16.dp, bottom = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (groups.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(if (chartView) "没有匹配的谱面" else "没有匹配的曲目", color = AppTextMuted)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (chartView) "没有匹配的谱面" else "没有匹配的曲目", color = AppTextMuted)
+                        if (query.isNotEmpty() || activeCount > 0 || filters.constantLevel != null) {
+                            TextButton(onClick = { query = ""; filters = SongBrowserFilters(); resetScroll() }) {
+                                Text("清空搜索和筛选")
+                            }
+                        }
+                    }
                 }
                 groups.forEach { (heading, members) ->
                     if (heading != null) item(key = "section:$heading", span = { GridItemSpan(maxLineSpan) }) {

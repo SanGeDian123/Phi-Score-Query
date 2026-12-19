@@ -31,11 +31,13 @@ fn rules() -> Rules {
         levels: vec!["IN".into(), "AT".into()],
         min_constant: 0.0,
         max_constant: 18.0,
+        song_ids: None,
         min_version: None,
         max_version: None,
         sample: Some(8),
         random_count: 2,
         random_levels: vec!["AT".into()],
+        random_scope: None,
     }
 }
 
@@ -176,8 +178,7 @@ async fn call(
     )
 }
 
-#[tokio::test]
-async fn private_room_password_membership_time_window_races_and_results() {
+async fn test_room_app() -> (Router, SqlitePool) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -196,9 +197,60 @@ async fn private_room_password_membership_time_window_races_and_results() {
         bn_image_cache: moka::future::Cache::new(1),
         song_image_cache: moka::future::Cache::new(1),
     };
-    let app = router().with_state(state);
+    (router().with_state(state), pool)
+}
+
+#[tokio::test]
+async fn private_room_password_membership_time_window_races_and_results() {
+    let (app, pool) = test_room_app().await;
     let mut r = rules();
     r.random_levels = r.levels.clone();
+    let mut duel = rules();
+    duel.picks = 1;
+    duel.random_count = 0;
+    let payload = json!({"requestId":uuid::Uuid::new_v4().to_string(),"rules":duel,"starts":now()-1000,"ends":now()+3600000,"password":"","hostNickname":" 主队 "});
+    let (_, room) = call(&app, Some("host"), "POST", "/bp/rooms", payload.clone()).await;
+    assert_eq!(room["seat"], 1, "{room}");
+    assert_eq!(room["hostRole"], "player");
+    assert_eq!(room["playerNames"], json!(["主队"]));
+    assert_eq!(
+        room,
+        call(&app, Some("host"), "POST", "/bp/rooms", payload)
+            .await
+            .1
+    );
+    let path = format!("/bp/rooms/{}", room["code"].as_str().unwrap());
+    let join = format!("{path}/join");
+    assert_eq!(
+        call(&app, Some("host"), "POST", &join, json!({})).await.1["members"],
+        1
+    );
+    let (_, mut view) = call(
+        &app,
+        Some("guest"),
+        "POST",
+        &join,
+        json!({"nickname":"客队"}),
+    )
+    .await;
+    assert_eq!(view["seat"], 2);
+    assert!(view["hostRole"].is_null());
+    for (i, kind) in ["pick", "pick", "ban", "ban", "confirm", "confirm"]
+        .iter()
+        .enumerate()
+    {
+        let user = if i % 2 == 0 { "host" } else { "guest" };
+        let action = json!({"kind":kind,"slot":(i < 4).then_some(i),"revision":view["revision"]});
+        let (status, next) =
+            call(&app, Some(user), "POST", &format!("{path}/action"), action).await;
+        assert_eq!(status, StatusCode::OK, "{next}");
+        view = next;
+    }
+    assert_eq!(view["phase"], "done");
+    assert_eq!(
+        call(&app, Some("host"), "GET", &path, Value::Null).await.1["seat"],
+        1
+    );
     let create = json!({"requestId":uuid::Uuid::new_v4().to_string(),"rules":r,"starts":now()+60000,"ends":now()+3600000,"password":"赛程"});
     assert_eq!(
         call(&app, None, "POST", "/bp/rooms", create.clone())
@@ -389,4 +441,188 @@ async fn private_room_password_membership_time_window_races_and_results() {
         .0
         .is_success()
     );
+}
+
+#[test]
+fn custom_draw_is_independent_of_the_bp_sample() {
+    let mut r = rules();
+    r.levels = vec!["IN".into()];
+    r.random_levels.clear();
+    r.sample = Some(6);
+    r.random_scope = Some(DrawScope {
+        levels: vec!["AT".into()],
+        min_constant: 15.5,
+        max_constant: 15.5,
+        song_ids: None,
+        min_version: None,
+        max_version: None,
+    });
+    let pool = r.build_pool(&catalog()).unwrap();
+    assert_eq!(pool.iter().filter(|c| !c.draw_only).count(), 6);
+    assert_eq!(
+        pool.iter().filter(|c| c.draw_only && r.can_draw(c)).count(),
+        8
+    );
+    r.random_scope.as_mut().unwrap().min_constant = 16.0;
+    assert!(r.build_pool(&catalog()).is_err());
+}
+
+#[test]
+fn exact_song_ranges_survive_serialization_and_sampling() {
+    let mut r = rules();
+    r.bans = 0;
+    r.picks = 1;
+    r.sample = Some(2);
+    r.random_count = 1;
+    r.random_levels.clear();
+    r.song_ids = Some(["a".to_string()].into());
+    r.random_scope = Some(DrawScope {
+        levels: vec!["AT".into()],
+        min_constant: 0.,
+        max_constant: 18.,
+        min_version: None,
+        max_version: None,
+        song_ids: Some(["b".to_string()].into()),
+    });
+    let serialized = serde_json::to_value(&r).unwrap();
+    assert_eq!(serialized["songIds"], json!(["a"]));
+    let mut restored: Rules = serde_json::from_value(serialized).unwrap();
+    let pool = restored.build_pool(&catalog()).unwrap();
+    assert_eq!(pool.len(), 3);
+    assert!(pool.iter().all(|c| if c.draw_only {
+        c.id == "b" && c.level == "AT"
+    } else {
+        c.id == "a"
+    }));
+    restored.song_ids = Some(["unknown".to_string()].into());
+    assert!(restored.build_pool(&catalog()).is_err());
+    restored.song_ids = Some(Default::default());
+    assert!(restored.build_pool(&catalog()).is_err());
+}
+
+#[tokio::test]
+async fn simultaneous_players_keep_every_distinct_move_and_confirmation() {
+    let (app, _) = test_room_app().await;
+    let mut r = rules();
+    r.players = 8;
+    r.bans = 0;
+    r.picks = 1;
+    r.random_count = 1;
+    r.random_levels = r.levels.clone();
+    r.sample = Some(9);
+    let payload = json!({"requestId":uuid::Uuid::new_v4().to_string(),"rules":r,"starts":now()-1000,
+        "ends":now()+3600000,"password":"","hostNickname":"host"});
+    let (ok, room) = call(&app, Some("host"), "POST", "/bp/rooms", payload).await;
+    assert_eq!(ok, StatusCode::OK, "{room}");
+    let path = format!("/bp/rooms/{}", room["code"].as_str().unwrap());
+    let players = ["host", "a", "b", "c", "d", "e", "f", "g"];
+    for uid in &players[1..] {
+        assert_eq!(
+            call(&app, Some(uid), "POST", &format!("{path}/join"), json!({}))
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    for (kind, revision) in [("pick", 7), ("confirm", 15)] {
+        let mut tasks = tokio::task::JoinSet::new();
+        for (slot, uid) in players.iter().copied().enumerate() {
+            let app = app.clone();
+            let endpoint = format!("{path}/action");
+            tasks.spawn(async move {
+                let body =
+                    json!({"revision":revision,"kind":kind,"slot":(kind=="pick").then_some(slot)});
+                call(&app, Some(uid), "POST", &endpoint, body).await
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            let (status, body) = result.unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+    let (_, final_view) = call(&app, Some("host"), "GET", &path, Value::Null).await;
+    assert_eq!(final_view["revision"], 23);
+    assert_eq!(final_view["phase"], "done");
+    assert_eq!(final_view["confirmed"].as_array().unwrap().len(), 8);
+    let moves = final_view["moves"].as_array().unwrap();
+    assert_eq!(moves.len(), 9);
+    assert_eq!(moves[8]["kind"], "random");
+    assert_eq!(moves[8]["slot"], 8);
+    for slot in 0..8 {
+        assert!(
+            moves
+                .iter()
+                .any(|m| m["slot"] == slot && m["seat"] == slot + 1)
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_bans_reject_only_the_collision_and_allow_reselection() {
+    let (app, _) = test_room_app().await;
+    let mut r = rules();
+    r.pick_first = false;
+    r.random_count = 0;
+    let payload = json!({"requestId":uuid::Uuid::new_v4().to_string(),"rules":r,"starts":now()-1000,
+        "ends":now()+3600000,"password":"","hostNickname":"host"});
+    let (_, room) = call(&app, Some("host"), "POST", "/bp/rooms", payload).await;
+    let path = format!("/bp/rooms/{}", room["code"].as_str().unwrap());
+    let endpoint = format!("{path}/action");
+    let (_, joined) = call(
+        &app,
+        Some("guest"),
+        "POST",
+        &format!("{path}/join"),
+        json!({}),
+    )
+    .await;
+    let ban = json!({"revision":joined["revision"],"kind":"ban","slot":0});
+    let (a, b) = tokio::join!(
+        call(&app, Some("host"), "POST", &endpoint, ban.clone()),
+        call(&app, Some("guest"), "POST", &endpoint, ban)
+    );
+    assert_ne!(a.0.is_success(), b.0.is_success());
+    let other = if a.0.is_success() { "guest" } else { "host" };
+    let (status, view) = call(
+        &app,
+        Some(other),
+        "POST",
+        &endpoint,
+        json!({"revision":1,"kind":"ban","slot":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["phase"], "pick");
+    assert_eq!(view["moves"].as_array().unwrap().len(), 2);
+    for revision in [-1, 2, 4] {
+        assert_eq!(
+            call(
+                &app,
+                Some("host"),
+                "POST",
+                &endpoint,
+                json!({"revision":revision,"kind":"pick","slot":2})
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
+    let (a, b) = tokio::join!(
+        call(
+            &app,
+            Some("host"),
+            "POST",
+            &endpoint,
+            json!({"revision":3,"kind":"pick","slot":2})
+        ),
+        call(
+            &app,
+            Some("host"),
+            "POST",
+            &endpoint,
+            json!({"revision":3,"kind":"pick","slot":3})
+        )
+    );
+    assert_ne!(a.0.is_success(), b.0.is_success());
 }

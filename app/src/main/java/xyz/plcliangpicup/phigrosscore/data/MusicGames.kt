@@ -18,7 +18,10 @@ data class MusicGamePuzzle(
 )
 
 @Serializable
-data class MusicGameArtworkSource(val round:Int,val cropX:Float,val cropY:Float)
+data class MusicGameArtworkSource(
+    val round: Int, val cropX: Float, val cropY: Float,
+    val thumbnailKey: String? = null,
+)
 
 @Serializable
 data class MusicGameStatus(

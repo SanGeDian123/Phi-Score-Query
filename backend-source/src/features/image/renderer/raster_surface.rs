@@ -22,6 +22,7 @@ pub(super) struct RasterScene {
     pub(super) height: u32,
     scale: f32,
     uses_strips: bool,
+    pub(super) pipeline_png: bool,
 }
 
 impl RasterScene {
@@ -51,7 +52,8 @@ impl RasterScene {
                 Some(CLASSIC_ANALYSIS_HEIGHT | MINIMAL_ANALYSIS_HEIGHT)))
             .unwrap_or(src_size.height());
         let (_, raster_base_height, _) = scaled_dimensions(src_size.width(), base_height, target_width);
-        Ok(Self { tree, width, height, scale, uses_strips: raster_base_height > STRIP_THRESHOLD })
+        let pipeline_png = matches!(doc.root_element().attribute("data-psq-b30"), Some("legacy" | "noise"));
+        Ok(Self { tree, width, height, scale, pipeline_png, uses_strips: raster_base_height > STRIP_THRESHOLD })
     }
 
     pub(super) fn uses_strips(&self) -> bool {

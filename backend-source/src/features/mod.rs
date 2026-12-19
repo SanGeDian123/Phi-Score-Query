@@ -16,6 +16,7 @@ pub mod song;
 pub mod stats;
 pub mod suggestion;
 pub mod user_moderation;
+pub mod afdian;
 
 pub mod feedback;
 pub mod practice;

@@ -32,5 +32,8 @@ class SongReleaseVersionsTest {
         assertEquals(release, catalog[invertedWorld.id]?.release)
         assertEquals(release, catalog.resolveRemote(invertedWorld).release)
         assertNull(catalog[futureSong.id]?.release)
+        assertEquals("New Song", catalog[futureSong.id]?.name)
+        assertEquals(SongReleaseInfo("4.2.0"), catalog["WrittenLines.Iris"]?.release)
+        assertEquals(1842, catalog["NeverSayGoodbye.黒魔"]?.charts?.first { it.difficulty == "AT" }?.noteCount)
     }
 }

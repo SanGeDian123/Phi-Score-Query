@@ -50,11 +50,7 @@ class AppRepository(
     }
 
     // JWT subject is used only to isolate local caches; the server authenticates every operation.
-    internal val chartTagOwner: String? get() = runCatching {
-        val payload = sessionStore.read()?.accessToken?.split('.')?.getOrNull(1) ?: return@runCatching null
-        val value = org.json.JSONObject(String(android.util.Base64.decode(payload, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP), Charsets.UTF_8)).getString("sub")
-        value.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,160}")) }
-    }.getOrNull()
+    internal val chartTagOwner: String? get() = sessionStore.cacheOwner()
     internal suspend fun chartTagRequest(path: String, body: String? = null, method: String = "GET"): String =
         authenticatedCall { token -> api.chartTagRequest(token, path, body, method) }
     internal suspend fun prefetchAnalysisArtwork(analysis:ComprehensiveAnalysis) = analysisImageRenderer.prefetch(analysis)
@@ -122,6 +118,12 @@ class AppRepository(
     }
     fun isRksGuessStatusVisible(status: RksGuessStatus): Boolean =
         (status.clues + status.clueHistory.flatMap { it.clues }).all { songCatalog.isVisible(it.songId) }
+    val newUiEnabled: Boolean get() = preferences.getBoolean("new_ui_enabled", true)
+
+    fun setNewUiEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("new_ui_enabled", enabled).apply()
+    }
+
     val isDarkTheme: Boolean get() = preferences.getBoolean("dark_theme", false)
     val autoRefreshOnLaunch: Boolean get() = preferences.getBoolean("auto_refresh_on_launch", true)
     val autoCheckAppUpdates: Boolean get() = preferences.getBoolean("auto_check_app_updates", true)
@@ -162,6 +164,7 @@ class AppRepository(
         get() = SuggestionNotificationManager.isEnabled(appContext)
 
     suspend fun fetchPendingAnnouncement(): AppAnnouncement? {
+        if (TestRelease.enabled) return null // The launch dialog owns the test notice.
         val announcement = api.fetchAppAnnouncement()
         val lastSeenId = preferences.getString("last_seen_announcement_id", null)
         if (!announcement.isDisplayableAfter(lastSeenId)) return null
@@ -173,15 +176,34 @@ class AppRepository(
     }
 
     suspend fun fetchAnnouncementHistory(): List<AppAnnouncement> =
-        api.fetchAppAnnouncementHistory().displayableItems()
+        if (TestRelease.enabled) listOf(TestRelease.notice) else api.fetchAppAnnouncementHistory().displayableItems()
 
     suspend fun fetchSponsors(): List<String> = api.fetchAppSponsors().names
-    suspend fun sponsorSettings(visible: Boolean? = null): SponsorSettings =
-        authenticatedCall { token -> api.sponsorSettings(token, visible) }
+    internal suspend fun publishSponsorThanks() {
+        val owner = sessionStore.cacheOwner() ?: return
+        val session = validSession(allowNetworkFailure = true)
+        if (sessionStore.cacheOwner() != owner || sessionStore.read()?.accessToken != session.accessToken) return
+        val events = api.sponsorThanks(session.accessToken)
+        SponsorThanksNotification.publish(appContext, events) { sessionStore.cacheOwner() == owner }
+    }
 
-    internal fun claimSponsorPromptForVisit(): Boolean = claimSponsorPromptForVisit(preferences)
+    internal val sponsorPromptSuppressed: Boolean
+        get() = sponsorPromptSuppressed(preferences, sessionStore.cacheOwner())
 
-    internal fun completeSponsorVisit() = completeSponsorVisit(preferences)
+    suspend fun sponsorSettings(visible: Boolean? = null): SponsorSettings {
+        val owner = sessionStore.cacheOwner()
+        val settings = authenticatedCall { token -> api.sponsorSettings(token, visible) }
+        check(owner == sessionStore.cacheOwner()) { "当前账号已切换" }
+        if (settings.isSponsor && owner != null) suppressSponsorPrompt(preferences, owner)
+        return settings
+    }
+
+    internal fun claimSponsorPromptForVisit(): Boolean =
+        !sponsorPromptSuppressed && claimSponsorPromptForVisit(preferences)
+
+    internal fun completeSponsorVisit() {
+        if (!sponsorPromptSuppressed) completeSponsorVisit(preferences)
+    }
 
     fun constantTableEntries(): List<ConstantTableEntry> = songCatalog.constantTableEntries()
 
@@ -193,6 +215,7 @@ class AppRepository(
         val normalized = query.trim()
         if (normalized.isEmpty()) return emptyList()
         val localMatches = songCatalog.search(normalized, limit = 100)
+        if (localMatches.isNotEmpty()) return localMatches
         val remoteMatches = authenticatedCall { token ->
             val found = mutableListOf<RemoteSongInfo>()
             var offset = 0
@@ -215,6 +238,7 @@ class AppRepository(
 
     suspend fun loadCachedSongCatalog(): Boolean {
         val cached = cacheStore.readSongCatalog() ?: return false
+        if (songCatalog.version != null) return false
         if (cached.version.isBlank() || cached.items.isEmpty()) return false
         songCatalog.applyRemoteCatalog(cached)
         return true
@@ -245,8 +269,7 @@ class AppRepository(
                     score = record.score,
                     accuracy = record.accuracy,
                     isFullCombo = record.isFullCombo,
-                    chartConstant = record.chartConstant
-                        ?: song.chartConstants[record.difficulty.uppercase()],
+                    chartConstant = song.chartConstants[record.difficulty.uppercase()] ?: record.chartConstant,
                     rankingScore = record.rks,
                     pushAcc = record.pushAcc,
                     pushAccHint = record.pushAccHint,
@@ -341,6 +364,7 @@ class AppRepository(
     suspend fun cachedSnapshot(): B30Snapshot? = cacheStore.readSnapshot()?.let(::sanitizeSnapshot)
 
     suspend fun checkAppUpdate(currentVersionCode: Int): AppUpdateManifest? {
+        if (TestRelease.enabled) return null
         val update = api.fetchAppUpdate()
         require(update.versionCode > 0 && update.versionName.isNotBlank()) { "更新清单版本信息无效" }
         require(update.apkUrl.isNotBlank()) { "更新清单缺少安装包地址" }
@@ -354,7 +378,7 @@ class AppRepository(
     ): File = withContext(Dispatchers.IO) {
         val safeVersion = update.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val destination = File(appContext.filesDir, "updates/Phi-Score-Query-$safeVersion.apk")
-        val file = api.downloadAppUpdate(update, destination, onProgress)
+        val file = api.downloadAppUpdate(update, destination, File(appContext.applicationInfo.sourceDir), onProgress)
         try {
             verifyDownloadedApk(file, update)
             file
@@ -528,6 +552,8 @@ class AppRepository(
         expectedMatch: Int? = null, songCount: Int? = null,
     ): MusicGameStatus =
         authenticatedCall { api.musicGameAction(it, id, action, text, slot, expectedRound, expectedMatch, songCount) }
+    internal fun guessArtworkSession() = GuessArtworkSession(appContext)
+
     suspend fun fetchMusicGameArtwork(id: String, expectedMatch: Int): ByteArray =
         authenticatedCall { api.fetchMusicGameArtwork(it, id, expectedMatch) }
     suspend fun fetchMusicGameArtworkSource(id: String, round: Int, expectedMatch: Int): ByteArray =
@@ -556,7 +582,8 @@ class AppRepository(
         val normalized = query.trim()
         require(normalized.isNotEmpty()) { "请输入曲名、曲师或曲目 ID" }
         return authenticatedCall { token ->
-            val remoteMatches = runCatching { api.searchSongs(token, normalized).items }.getOrDefault(emptyList())
+            val remoteMatches = if (songCatalog.search(normalized, limit = 1).isNotEmpty()) emptyList()
+                else runCatching { api.searchSongs(token, normalized).items }.getOrDefault(emptyList())
             val save = api.fetchB30(token)
             activateUnknownTrackIds(save.unknownSongIds)
             save.toSongResults(normalized, remoteMatches)
@@ -590,7 +617,8 @@ class AppRepository(
         val rewind = timeRewindMode
         val revision = if (rewind) timeRewindRevision else null
         return authenticatedCall { token ->
-            val bytes = api.renderB30(token, width.coerceIn(900, 2400), style, isDarkTheme, rewind, revision, cacheStore.readSnapshot()?.playerProfile?.nickname)
+            val bytes = api.renderB30(token, width.coerceIn(900, 2400), style, isDarkTheme, rewind,
+                revision, cacheStore.readSnapshot()?.playerProfile?.nickname)
             check(!rewind || revision == timeRewindRevision) { "旧定数已更新，请重新生成" }
             cacheStore.saveImage(
                 bytes, RankingImageKind.B30, rewind, revision,
@@ -674,6 +702,7 @@ class AppRepository(
     suspend fun logout() {
         sessionStore.read()?.let { stored -> runCatching { api.logout(stored.accessToken) } }
         sessionStore.clear()
+        SponsorThanksNotification.clearVisible(appContext)
         cacheStore.clear()
         songScoreImageRenderer.clear()
         songCatalog.resetToBundled()
@@ -873,8 +902,7 @@ class AppRepository(
             val record = save.gameRecord[ranked.songId]
                 ?.firstOrNull { it.difficulty.equals(ranked.difficulty, ignoreCase = true) }
             val song = songCatalog.normalSong(ranked.songId)
-            val chartConstant = record?.chartConstant
-                ?: song?.chartConstants?.get(ranked.difficulty.uppercase())
+            val chartConstant = song?.chartConstants?.get(ranked.difficulty.uppercase()) ?: record?.chartConstant
             val isBest = index < 27
             B30Item(
                 position = if (isBest) index + 1 else index - 26,
@@ -912,11 +940,11 @@ class AppRepository(
         fun ScoreSnapshotEntry.withFallback(): ScoreSnapshotEntry {
             val song = songCatalog.normalSong(songId)
             val fallback = song?.chartConstants?.get(difficulty.uppercase())
-            val resolvedConstant = chartConstant ?: fallback
+            val resolvedConstant = fallback ?: chartConstant
             val resolvedName = song?.name?.takeIf(String::isNotBlank)
                 ?: songName.takeIf(String::isNotBlank)
                 ?: songId
-            val resolvedRks = if (chartConstant == null && fallback != null) {
+            val resolvedRks = if (chartConstant != fallback && fallback != null) {
                 calculateChartRankingScore(accuracy, fallback)
             } else {
                 rks
@@ -935,8 +963,7 @@ class AppRepository(
                 val resolvedName = song?.name?.takeIf(String::isNotBlank)
                     ?: item.songName.takeIf(String::isNotBlank)
                     ?: item.songId
-                val resolvedConstant = item.chartConstant
-                    ?: song?.chartConstants?.get(item.difficulty.uppercase())
+                val resolvedConstant = song?.chartConstants?.get(item.difficulty.uppercase()) ?: item.chartConstant
                 if (resolvedName == item.songName && resolvedConstant == item.chartConstant) item
                 else item.copy(songName = resolvedName, chartConstant = resolvedConstant)
             },
@@ -950,8 +977,7 @@ class AppRepository(
             if (songId in unknownSongIds) return@flatMap emptyList()
             val song = songCatalog.normalSong(songId)
             records.map { record ->
-                val chartConstant = record.chartConstant
-                    ?: song?.chartConstants?.get(record.difficulty.uppercase())
+                val chartConstant = song?.chartConstants?.get(record.difficulty.uppercase()) ?: record.chartConstant
                 ScoreSnapshotEntry(
                     songId = songId,
                     songName = song?.name ?: songId,
@@ -998,8 +1024,7 @@ class AppRepository(
                     charts = song?.charts.orEmpty(),
                     release = song?.release,
                     records = records.sortedBy { difficultyOrder(it.difficulty) }.map { record ->
-                        val chartConstant = record.chartConstant
-                            ?: song?.chartConstants?.get(record.difficulty.uppercase())
+                        val chartConstant = song?.chartConstants?.get(record.difficulty.uppercase()) ?: record.chartConstant
                         SongDifficultyScore(
                             difficulty = record.difficulty,
                             score = record.score,

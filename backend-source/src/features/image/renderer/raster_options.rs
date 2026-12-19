@@ -23,7 +23,7 @@ fn local_image_resolver() -> usvg::ImageHrefResolver<'static> {
             let meta = std::fs::metadata(&path).ok()?;
             let Ok(stamp) = meta.modified() else { return default(href, opts) };
             let cache = FILES.get_or_init(|| moka::sync::Cache::builder()
-                .max_capacity(12 * 1024 * 1024)
+                .max_capacity(24 * 1024 * 1024)
                 .weigher(|_: &Key, image: &usvg::ImageKind| match image {
                     usvg::ImageKind::PNG(v) | usvg::ImageKind::JPEG(v)
                     | usvg::ImageKind::GIF(v) | usvg::ImageKind::WEBP(v) =>

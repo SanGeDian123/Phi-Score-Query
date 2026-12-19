@@ -24,7 +24,7 @@ pub(crate) fn generate_comprehensive_svg(
     writeln!(svg, r##"<defs><linearGradient id="analysis-panel"><stop stop-color="#07101b" stop-opacity=".82"/><stop offset="1" stop-color="#07101b" stop-opacity=".48"/></linearGradient><linearGradient id="radar-area" x2="1" y2="1"><stop stop-color="#b8ebff" stop-opacity=".25"/><stop offset="1" stop-color="#00b7f0" stop-opacity=".32"/></linearGradient><filter id="radar-glow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#a5e7ff" flood-opacity=".48"/></filter></defs>"##).map_err(svg_fmt_error)?;
     write_background(&mut svg, background.as_deref(), height, already_blurred)?;
     writeln!(svg, r##"<path d="M76 38 H1160 L1135 122 H51 Z" fill="#050708" fill-opacity=".72"/><path d="M70 38 L45 122 H51 L76 38 Z" fill="#fff"/><text x="93" y="94" font-size="40" font-weight="600">Phigros 综合实力分析</text><g id="bp30-player-header" transform="translate(0 130)">"##).map_err(svg_fmt_error)?;
-    write_header(&mut svg, stats, rank_palette(stats.challenge_rank.as_ref().map(|(c, _)| c.as_str())))?;
+    write_header(&mut svg, stats, rank_palette(stats.challenge_rank.as_ref().map(|(c, _)| c.as_str())), false)?;
     writeln!(svg, "</g>").map_err(svg_fmt_error)?;
     write_radar(&mut svg, analysis)?;
     let mut y = RADAR_BOTTOM;

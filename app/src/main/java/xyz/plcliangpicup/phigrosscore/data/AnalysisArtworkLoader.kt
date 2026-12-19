@@ -21,6 +21,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import xyz.plcliangpicup.phigrosscore.BuildConfig
 
+internal fun analysisOriginal(context: Context, id: String): File {
+    val hash = MessageDigest.getInstance("SHA-256").digest(artworkCacheId(id).toByteArray()).joinToString("") { "%02x".format(it) }
+    return File(context.cacheDir, "analysis-originals-v2/$hash.image")
+}
+
 /** Keep verified originals on disk. Never promote a thumbnail or a partial download to an original. */
 internal class AnalysisArtworkLoader(
     context: Context,
@@ -40,7 +45,7 @@ internal class AnalysisArtworkLoader(
     private val failures=ConcurrentHashMap<String,Throwable>()
     private val client=ResourceHttp.builder().connectTimeout(8,TimeUnit.SECONDS).readTimeout(12,TimeUnit.SECONDS)
         .callTimeout(15,TimeUnit.SECONDS).retryOnConnectionFailure(true).build()
-    private fun file(id:String)=File(directory,MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString(""){"%02x".format(it)}+".image")
+    private fun file(id: String) = analysisOriginal(context, id)
     private fun valid(file:File, minWidth:Int=960):Boolean {
         if(!file.isFile||file.length()==0L)return false
         val bounds=BitmapFactory.Options().apply {inJustDecodeBounds=true}
@@ -66,7 +71,7 @@ internal class AnalysisArtworkLoader(
         if(valid(target)){target.setLastModified(System.currentTimeMillis());return@withLock target}
         target.delete()
         // The shared full-art cache contains original encoded bytes, not the small decoded UI bitmap.
-        for(key in listOf("illustration-full-$id","illustration-preview-v2-$id")) {
+        for(key in listOf("illustration-full-${artworkCacheId(id)}","illustration-preview-v2-${artworkCacheId(id)}")) {
             context.imageLoader.diskCache?.openSnapshot(key)?.use {snapshot->
                 val cached=snapshot.data.toFile()
                 if(valid(cached,960)) {

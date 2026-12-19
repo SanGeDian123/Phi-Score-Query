@@ -5,6 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22.13.0" },
   "scripts": {
+    "build:test": "node scripts/build-test.mjs",
     "dev": "node server/index.mjs --dev",
     "build": "node scripts/check-version.mjs && node scripts/licenses.mjs && tsc -b && vite build",
     "start": "node server/index.mjs",

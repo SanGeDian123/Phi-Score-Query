@@ -47,6 +47,7 @@ import java.io.File
 import xyz.plcliangpicup.phigrosscore.data.RksHistoryResponse
 import xyz.plcliangpicup.phigrosscore.data.RksTrendRange
 import xyz.plcliangpicup.phigrosscore.data.loadRksHistoryRange
+import xyz.plcliangpicup.phigrosscore.data.coversTrendRange
 
 enum class AppPage { HOME, B30, SONG, CONSTANT_TABLE, LEADERBOARD, IMAGE, MORE, SETTINGS, RKS_TREND }
 
@@ -69,6 +70,7 @@ data class AppUiState(
     val p30AnimationFrom: Double? = null,
     val isLoggedIn: Boolean = false,
     val isDarkTheme: Boolean = false,
+    val newUiEnabled: Boolean = true,
     val autoRefreshOnLaunch: Boolean = true,
     val autoCheckAppUpdates: Boolean = true,
     val showNavigationHandle: Boolean = true,
@@ -149,6 +151,7 @@ data class AppUiState(
     val startupPrompt: StartupPrompt? = null,
     val sponsorSettings: SponsorSettings? = null,
     val sponsorSettingsBusy: Boolean = false,
+    val sponsorPromptSuppressed: Boolean = false,
     val announcementHistory: List<AppAnnouncement> = emptyList(),
     val isAnnouncementHistoryLoading: Boolean = false,
     val hasLoadedAnnouncementHistory: Boolean = false,
@@ -176,7 +179,9 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     private val _state = MutableStateFlow(
         AppUiState(
             isLoggedIn = repository.hasSession,
+            sponsorPromptSuppressed = repository.sponsorPromptSuppressed,
             isDarkTheme = repository.isDarkTheme,
+            newUiEnabled = repository.newUiEnabled,
             autoRefreshOnLaunch = repository.autoRefreshOnLaunch,
             autoCheckAppUpdates = repository.autoCheckAppUpdates,
             showNavigationHandle = repository.showNavigationHandle,
@@ -264,13 +269,13 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                     )
                 }
             }
-            syncSongCatalog()
             _state.update {
                 it.copy(
                     unknownTrackIds = repository.unknownTrackIds.toList(),
                     constantTableEntries = repository.constantTableEntries(),
                 )
             }
+            // MainActivity starts foreground sync independently of the local snapshot.
             if (repository.hasSession && repository.shouldGenerateInitialImagePair && !hiddenTracks) {
                 generateInitialImagePair()
             }
@@ -332,7 +337,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             val snapshot = source?.let(repository::sanitizeSnapshot)
             _state.update { it.copy(snapshot = snapshot, constantTableEntries = repository.constantTableEntries(),
                 rksAnimationFrom = previous?.totalRks, p30AnimationFrom = null,
-                rksDelta = snapshot?.let { next -> previous?.let { next.totalRks - it.totalRks } },
+                rksDelta = if (it.newUiEnabled) null else snapshot?.let { next -> previous?.let { next.totalRks - it.totalRks } },
                 rksDeltaEvent = it.rksDeltaEvent + 1,
                 imageFile = repository.cachedImage.takeIf(File::exists),
                 p30ImageFile = if (enabled) null else repository.cachedP30Image.takeIf(File::exists)) }
@@ -349,7 +354,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         _state.update { it.copy(page = if (page == AppPage.CONSTANT_TABLE) AppPage.SONG else page) }
         if (page != AppPage.LEADERBOARD) cancelLeaderboardPage()
         if (page == AppPage.LEADERBOARD && _state.value.leaderboard == null) refreshLeaderboard()
-        if (page == AppPage.SETTINGS) loadSponsorSettings()
+        if (page == AppPage.SETTINGS || page == AppPage.MORE) loadSponsorSettings()
         if (page == AppPage.RKS_TREND) {
             dismissRksTrendGuide()
             refreshRksHistory()
@@ -362,6 +367,14 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
     }
 
     fun refreshRksHistory() = loadRksHistory(refresh = true)
+
+    fun retryRksHistory() {
+        val state = _state.value
+        val partial = state.rksHistory
+        val resume = partial != null && !partial.coversTrendRange(state.rksTrendRange, state.rksHistoryWindowEndEpochMs)
+            && !partial.nextCursor.isNullOrBlank()
+        loadRksHistory(refresh = !resume)
+    }
 
     fun setRksTrendRange(range: RksTrendRange) {
         if (range == _state.value.rksTrendRange) return
@@ -458,17 +471,30 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         _state.update { it.copy(announcement = null, startupPrompt = null) }
     }
 
-    internal fun presentStartupPrompt() {
+    internal suspend fun presentStartupPrompt() {
         val current = _state.value
         if (startupPromptShownThisVisit || current.startupPrompt != null || !current.canScheduleStartupPrompt()) return
         val prompt = when {
             current.announcement != null -> StartupPrompt.ANNOUNCEMENT
             current.unknownTrackNoticeIds.isNotEmpty() -> return
             current.showExperienceSurveyPrompt -> StartupPrompt.SURVEY
-            sponsorVisitRecorded -> return
+            sponsorVisitRecorded || current.sponsorPromptSuppressed || current.sponsorSettings?.isSponsor == true -> return
             else -> {
+                // Verify membership before consuming the visit. A failed check stays quiet.
+                val settings = try {
+                    repository.sponsorSettings()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    sponsorVisitRecorded = true
+                    return
+                }
+                applySponsorSettings(settings)
+                val latest = _state.value
+                if (!latest.canScheduleStartupPrompt() || latest.startupPrompt != null ||
+                    latest.announcement != null || latest.showExperienceSurveyPrompt || startupPromptShownThisVisit) return
                 sponsorVisitRecorded = true
-                if (!repository.claimSponsorPromptForVisit()) return
+                if (settings.isSponsor || !repository.claimSponsorPromptForVisit()) return
                 StartupPrompt.SPONSOR
             }
         }
@@ -499,16 +525,25 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
 
     fun setSponsorHighlightVisible(visible: Boolean) = requestSponsorSettings(visible)
 
+    private fun applySponsorSettings(settings: SponsorSettings, changed: Boolean = false) {
+        val suppressed = settings.isSponsor || repository.sponsorPromptSuppressed
+        _state.update {
+            val badgeChanged = changed || it.sponsorSettings?.let { previous -> previous != settings } == true
+            it.copy(
+                sponsorSettings = settings, sponsorPromptSuppressed = suppressed,
+                startupPrompt = it.startupPrompt.takeUnless { prompt -> suppressed && prompt == StartupPrompt.SPONSOR },
+                leaderboard = it.leaderboard.takeUnless { badgeChanged },
+            )
+        }
+    }
+
     private fun requestSponsorSettings(visible: Boolean?) {
         if (!_state.value.isLoggedIn || sponsorSettingsJob?.isActive == true) return
         sponsorSettingsJob = viewModelScope.launch {
             _state.update { it.copy(sponsorSettingsBusy = true) }
             try {
                 val settings = repository.sponsorSettings(visible)
-                _state.update {
-                    val badgeChanged = visible != null || it.sponsorSettings?.let { previous -> previous != settings } == true
-                    it.copy(sponsorSettings = settings, leaderboard = it.leaderboard.takeUnless { badgeChanged })
-                }
+                applySponsorSettings(settings, visible != null)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -613,6 +648,12 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             }
         } catch (error: CancellationException) { throw error }
         catch (_: Throwable) { /* Keep the last complete dataset while offline. */ }
+    }
+
+    fun setNewUiEnabled(enabled: Boolean) {
+        if (_state.value.newUiEnabled == enabled) return
+        repository.setNewUiEnabled(enabled)
+        _state.update { it.copy(newUiEnabled = enabled) }
     }
 
     fun setDarkTheme(enabled: Boolean) {
@@ -838,6 +879,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         _state.update {
             it.copy(
                 isLoggedIn = true,
+                sponsorPromptSuppressed = repository.sponsorPromptSuppressed,
                 hasStoredSessionToken = true,
                 loginProgress = LoginProgress.Idle,
             )
@@ -1024,7 +1066,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                 } else {
                     current.unknownTrackNoticeIds
                 },
-                rksDelta = if (hasUnknownTracks) null else delta ?: current.rksDelta,
+                rksDelta = delta,
                 rksDeltaEvent = if (delta != null) current.rksDeltaEvent + 1 else current.rksDeltaEvent,
                 imageFile = if (hasUnknownTracks) null else repository.cachedImage.takeIf(File::exists),
                 p30ImageFile = if (hasUnknownTracks) null else repository.cachedP30Image.takeIf(File::exists),
@@ -1548,7 +1590,6 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
                         generatedBestNCount = n,
                         generatedBestNStyle = requestState.b30ImageStyle,
                         isOffline = false,
-                        message = "Best $n 图片已生成",
                     )
                 }
             } catch (error: Throwable) {
@@ -1914,8 +1955,11 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
             repository.logout()
             val current = _state.value
             startupPromptShownThisVisit = false
+            sponsorVisitRecorded = false
+            sponsorPromptShownThisVisit = false
             _state.value = AppUiState(
                 isDarkTheme = repository.isDarkTheme,
+                newUiEnabled = repository.newUiEnabled,
                 autoRefreshOnLaunch = repository.autoRefreshOnLaunch,
                 autoCheckAppUpdates = repository.autoCheckAppUpdates,
                 showNavigationHandle = repository.showNavigationHandle,

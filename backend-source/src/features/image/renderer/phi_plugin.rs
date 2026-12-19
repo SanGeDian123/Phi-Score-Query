@@ -59,6 +59,7 @@ pub(super) fn generate_phi_plugin_svg<S>(
     public_illustration_base_url: Option<&str>,
     avg_acc: &[Option<AvgAcc>],
     header_status: &[String],
+    noise: bool,
 ) -> Result<String, AppError>
 where
     S: std::hash::BuildHasher,
@@ -113,13 +114,17 @@ where
         embed_images, public_illustration_base_url, WIDTH, total_height, true,
     );
 
-    let mut svg = String::with_capacity(260_000);
+    let marker = if noise { r#" data-psq-b30="noise""# } else { "" };
+    let mut svg = String::with_capacity(if noise { 450_000 } else { 260_000 });
     writeln!(
         svg,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{WIDTH}" height="{total_height}" viewBox="0 0 {WIDTH} {total_height}">"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"{marker} width="{WIDTH}" height="{total_height}" viewBox="0 0 {WIDTH} {total_height}">"##,
     )
     .map_err(svg_fmt_error)?;
     write_defs(&mut svg)?;
+    if noise {
+        svg.push_str(include_str!("phi_plugin/noise_defs.svg"));
+    }
     if bp30_layout && let Some(font) = suggest_font::SuggestFont::bundled() {
         font.write_defs(&mut svg)?;
     }
@@ -144,7 +149,13 @@ where
     }
     svg.push_str("</defs>");
     write_background(&mut svg, background.as_deref(), total_height, already_blurred)?;
-    let data_right = write_header(&mut svg, stats, palette)?;
+    if noise {
+        svg.push_str(r##"<use xlink:href="#player-noise-fringe"/><use xlink:href="#stats-noise-fringe"/>"##);
+        for (i, (x,y)) in [(22,34),(56,48),(697,102),(720,137),(1100,75),(1156,109),(1091,153)].iter().enumerate() {
+            writeln!(svg, r##"<use xlink:href="#noise-fragment-{}" transform="translate({x} {y}) rotate({})"/>"##, i % 4, i * 60).map_err(svg_fmt_error)?;
+        }
+    }
+    let data_right = write_header(&mut svg, stats, palette, noise)?;
     if is_p30 {
         write_header_status(&mut svg, &["All Perfect Mode"], data_right)?;
     } else if !header_status.is_empty() {
@@ -169,6 +180,7 @@ where
                 None,
                 push_acc_map,
                 &engine_records,
+                noise,
                 embed_images,
                 public_illustration_base_url,
             )?;
@@ -190,6 +202,7 @@ where
             avg_acc.get(index).copied().flatten(),
             push_acc_map,
             &engine_records,
+            noise,
             embed_images,
             public_illustration_base_url,
         )?;
@@ -212,6 +225,7 @@ where
                 avg_acc.get(core_count + offset).copied().flatten(),
                 push_acc_map,
                 &engine_records,
+                noise,
                 embed_images,
                 public_illustration_base_url,
             )?;
@@ -220,7 +234,10 @@ where
 
     if let Some(histogram) = histogram {
         write_section_divider(&mut svg, content_bottom, "B30 数据分析")?;
-        histogram.write_svg(&mut svg, analysis_panel_y)?;
+        if noise {
+            writeln!(svg, r##"<use xlink:href="#histogram-noise-fringe" y="{analysis_panel_y}"/>"##).map_err(svg_fmt_error)?;
+        }
+        histogram.write_svg(&mut svg, analysis_panel_y, noise)?;
     }
 
     let footer = stats
@@ -293,6 +310,7 @@ fn write_header(
     svg: &mut String,
     stats: &PlayerStats,
     palette: RankPalette,
+    noise: bool,
 ) -> Result<f64, AppError> {
     let player_name =
         truncate_with_ellipsis(stats.player_name.as_deref().unwrap_or("Phigros Player"), 24);
@@ -331,6 +349,9 @@ fn write_header(
     )
     .map_err(svg_fmt_error)?;
 
+    if noise {
+        svg.push_str(r##"<path d="M117.84 51.6 H684 L662.16 124.4 H96 Z M789.6 32 H1056 L1022.4 144 H756 Z" fill="url(#noise-surface)" fill-opacity=".94"/>"##);
+    }
     if let Some(avatar_href) = player_avatar_data_uri(stats.player_avatar.as_deref()) {
         writeln!(
             svg,
@@ -368,6 +389,9 @@ fn write_header(
     .map_err(svg_fmt_error)?;
 
     let data_right = 77.0 + data_width;
+    if noise && (data_right - 265.0).abs() < 0.05 {
+        svg.push_str(r##"<use xlink:href="#storage-noise-fringe"/>"##);
+    }
     writeln!(
         svg,
         r##"<path d="M83 133 H{data_right:.1} L{data_end:.1} 153 H77 Z" fill="#050708" fill-opacity=".7"/>"##,
@@ -516,6 +540,7 @@ fn write_card<S>(
     avg_acc: Option<AvgAcc>,
     push_acc_map: Option<&HashMap<String, engine::PushAccHint, S>>,
     engine_records: &[engine::RksRecord],
+    noise: bool,
     embed_images: bool,
     public_illustration_base_url: Option<&str>,
 ) -> Result<(), AppError>
@@ -577,11 +602,17 @@ where
 
     // The score panel is the translucent rectangular layer from b19.css. It
     // deliberately overlaps the illustration and has only a right accent line.
-    writeln!(
-        svg,
-        r##"<g class="phi-info-panel" filter="url(#{card_halo_filter})"><rect x="141" y="5" width="204.6" height="90" fill="{info_fill}" fill-opacity=".30"/><path d="M345.6 5 V95" stroke="{info_border}" stroke-width="3"/>"##,
-    )
-    .map_err(svg_fmt_error)?;
+    if noise {
+        let tile = (index * 5 + index / 6 + if is_ap_card { 3 } else { 0 }) % 6;
+        writeln!(svg, r##"<use xlink:href="#noise-frame-{tile}" x="126" y="-6"/><use xlink:href="#noise-fragment-{}" transform="translate(359 {}) scale(.7)"/><use xlink:href="#noise-fragment-{}" transform="translate({} 105) scale(.63)"/><g class="phi-info-panel">"##,
+            tile % 4, 12 + index * 19 % 70, (tile + 1) % 4, 44 + index * 47 % 260).map_err(svg_fmt_error)?;
+    } else {
+        writeln!(
+            svg,
+            r##"<g class="phi-info-panel" filter="url(#{card_halo_filter})"><rect x="141" y="5" width="204.6" height="90" fill="{info_fill}" fill-opacity=".30"/><path d="M345.6 5 V95" stroke="{info_border}" stroke-width="3"/>"##,
+        )
+        .map_err(svg_fmt_error)?;
+    }
     let title_line_gap = title_font_size + 1.0;
     let title_start_y = if title_lines.len() > 1 {
         25.0 - title_line_gap / 2.0

@@ -22,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -54,9 +57,48 @@ private enum class CheckinRankTab(val label: String) {
 private val checkinZone = ZoneId.of("Asia/Shanghai")
 private val checkinTimeFormat = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(checkinZone)
 
+internal fun checkinPending(state: AppUiState): Boolean = state.hasStoredSessionToken &&
+    state.checkin?.let { it.today == null } == true && state.checkinError == null
+
 @Composable
 internal fun CheckinEntry(state: AppUiState, onClick: () -> Unit) {
     val done = state.checkin?.today != null
+    val status = when {
+        !state.hasStoredSessionToken -> "登录后领取每日 Coin"
+        done -> "今日已签到 · 累计 ${state.checkin?.totalDays} 天"
+        state.checkinError != null -> "点击查看签到状态"
+        state.checkin == null -> "每日可领取 15–50 Coin"
+        else -> "今日还未签到，领取 15–50 Coin"
+    }
+    if (state.newUiEnabled) {
+        val pending = checkinPending(state)
+        val night = AppSurface.luminance() < .5f
+        val accent = if (pending) Color.White else AppAccent
+        val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        val background = if (!pending) Modifier.background(AppSurface) else
+            Modifier.background(Brush.linearGradient(if (night) listOf(Color(0xFF12404A), Color(0xFF14675F))
+                else listOf(Color(0xFF193EA5), Color(0xFF2966DD))))
+        Row(Modifier.fillMaxWidth().appPressMotion(source).clip(MaterialTheme.shapes.medium)
+            .then(background).clickable(interactionSource = source,
+                indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
+            .padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(if (done) Icons.Default.CheckCircle else Icons.Default.DateRange,
+                if (done) "已签到" else null, tint = accent, modifier = Modifier.size(26.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("每日签到", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    color = if (pending) Color.White else MaterialTheme.colorScheme.onSurface)
+                Text(status, style = MaterialTheme.typography.bodySmall,
+                    color = if (pending) Color.White.copy(.9f) else AppTextMuted)
+            }
+            if (pending) Text("去签到", style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold, color = if (night) Color(0xFF063630) else Color(0xFF1747BE),
+                modifier = Modifier.background(if (night) AppAccent else Color.White, RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 8.dp))
+            else Icon(Icons.Default.ChevronRight, "前往签到", tint = accent, modifier = Modifier.size(18.dp))
+        }
+        return
+    }
     val accent = MaterialTheme.colorScheme.primary
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
         .background(if (done) AppSurface else accent.copy(alpha = .12f))
@@ -65,13 +107,7 @@ internal fun CheckinEntry(state: AppUiState, onClick: () -> Unit) {
         Icon(Icons.Default.CheckCircle, null, tint = accent, modifier = Modifier.size(28.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text("每日签到", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(when {
-                !state.hasStoredSessionToken -> "登录后领取每日 Coin"
-                done -> "今日已签到 · 累计 ${state.checkin?.totalDays} 天"
-                state.checkinError != null -> "点击查看签到状态"
-                state.checkin == null -> "每日可领取 15–50 Coin"
-                else -> "今日还未签到，领取 15–50 Coin"
-            }, style = MaterialTheme.typography.bodySmall, color = if (done) AppTextMuted else accent)
+            Text(status, style = MaterialTheme.typography.bodySmall, color = if (done) AppTextMuted else accent)
         }
         Icon(Icons.Default.ChevronRight, "前往签到", tint = accent)
     }

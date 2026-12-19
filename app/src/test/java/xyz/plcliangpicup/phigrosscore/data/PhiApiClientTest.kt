@@ -19,7 +19,36 @@ import org.junit.Test
 class PhiApiClientTest {
     private val server = MockWebServer()
     private val json = Json { ignoreUnknownKeys = true }
-    @Test fun `ranking images reuse the known nickname and retain lossless output`() = runTest {
+
+    @Test fun `server B30 styles request high quality WebP and keep other rankings on Phi Plugin`() = runTest {
+        val requests = java.util.concurrent.ConcurrentLinkedDeque<okhttp3.Request>()
+        val api = PhiApiClient("https://example.test/", json, mockApi("png") { requests.add(it) })
+        fun okhttp3.Request.jsonBody() = okio.Buffer().also { body!!.writeTo(it) }.readUtf8()
+        assertEquals("png", api.renderB30("token", 1440, B30ImageStyle.NOISE_DOMAIN, false).decodeToString())
+        val base = requests.removeFirst()
+        assertEquals("/api/v2/image/bn", base.url.encodedPath)
+        assertEquals("webp", base.url.queryParameter("format"))
+        assertEquals("94", base.url.queryParameter("webp_quality"))
+        assertEquals("noise-domain", base.url.queryParameter("template"))
+        assertEquals("Bearer token", base.header("Authorization"))
+        val body = json.parseToJsonElement(base.jsonBody()).jsonObject
+        assertEquals("33", body.getValue("n").jsonPrimitive.content)
+        assertEquals(xyz.plcliangpicup.phigrosscore.BuildConfig.VERSION_NAME, body.getValue("appVersion").jsonPrimitive.content)
+
+        api.renderB30("token", 1440, B30ImageStyle.LEGACY, false)
+        val legacy = requests.removeFirst()
+        assertEquals("legacy-b30", legacy.url.queryParameter("template"))
+        assertEquals("webp", legacy.url.queryParameter("format"))
+        assertEquals("94", legacy.url.queryParameter("webp_quality"))
+        assertEquals("33", json.parseToJsonElement(legacy.jsonBody()).jsonObject.getValue("n").jsonPrimitive.content)
+        assertEquals("phi-plugin", B30ImageStyle.LEGACY.b30Template(true))
+        api.renderP30("token", 1440, B30ImageStyle.NOISE_DOMAIN, false)
+        val p30 = requests.removeFirst()
+        assertEquals("webp", p30.url.queryParameter("format"))
+        assertEquals("94", p30.url.queryParameter("webp_quality"))
+        assertEquals("phi-plugin", p30.url.queryParameter("template"))
+    }
+    @Test fun `ranking images reuse the known nickname and keep Best N lossless`() = runTest {
         server.start();repeat(3){server.enqueue(MockResponse().setBody("png"))}
         val api=PhiApiClient(server.url("/").toString(),json)
         api.renderB30("token",1440,B30ImageStyle.CLASSIC,false,nickname="玩家")
@@ -27,7 +56,7 @@ class PhiApiClientTest {
         api.renderBestN("token",200,1440,B30ImageStyle.PHI_PLUGIN,true,nickname="玩家")
         repeat(3) {
             val request=server.takeRequest()
-            assertEquals("png",request.requestUrl?.queryParameter("format"))
+            assertEquals(if (it == 2) "png" else "webp", request.requestUrl?.queryParameter("format"))
             val body=kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()).toString()
             assertTrue(body.contains("\"nickname\":\"玩家\""))
         }
@@ -205,8 +234,8 @@ class PhiApiClientTest {
         client.renderP30("access", 1440, B30ImageStyle.CLASSIC, isDarkTheme = true)
         val p30Request = server.takeRequest()
 
-        assertEquals("/api/v2/image/bn?format=png&width=1440", b30Request.path)
-        assertEquals("/api/v2/image/p30?format=png&width=1440", p30Request.path)
+        assertEquals("/api/v2/image/bn?format=webp&webp_quality=94&width=1440", b30Request.path)
+        assertEquals("/api/v2/image/p30?format=webp&webp_quality=94&width=1440", p30Request.path)
         assertFalse(b30Request.body.readUtf8().contains("\"mode\""))
         val p30Body = p30Request.body.readUtf8()
         assertFalse(p30Body.contains("\"mode\""))
@@ -256,12 +285,12 @@ class PhiApiClientTest {
         val p30Request = server.takeRequest()
 
         assertEquals(
-            "/api/v2/image/bn?format=png&width=1260&template=phi-plugin",
+            "/api/v2/image/bn?format=webp&webp_quality=94&width=1260&template=phi-plugin",
             b30Request.path,
         )
         assertTrue(b30Request.body.readUtf8().contains("\"n\":33"))
         assertEquals(
-            "/api/v2/image/p30?format=png&width=1260&template=phi-plugin",
+            "/api/v2/image/p30?format=webp&webp_quality=94&width=1260&template=phi-plugin",
             p30Request.path,
         )
         assertFalse(p30Request.body.readUtf8().contains("\"n\""))

@@ -412,6 +412,38 @@ fn test_app_with_scopes(scopes: &[&str]) -> (Router, PathBuf) {
 }
 
 #[tokio::test]
+async fn single_and_rizline_scopes_share_the_five_distinct_songs_rule() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+    let (app, root) = test_app_with_scopes(&["Single", "Rizline"]);
+    let uid = Uuid::new_v4().to_string();
+    let (status, options) = call(&app, Some(&uid), "GET", "/games/music/scopes", json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(options, json!([
+        {"id":"Rizline","isMain":false,"songCount":4},
+        {"id":"Single","isMain":false,"songCount":142}
+    ]));
+    assert_eq!(SONG_SCOPES.get("FrozenHeart.A39沙包P"), Some(&"Rizline"));
+    for (scopes, expected) in [
+        (vec!["Rizline"], StatusCode::UNPROCESSABLE_ENTITY),
+        (vec!["Single"], StatusCode::OK),
+        (vec!["Single","Rizline"], StatusCode::OK),
+    ] {
+        let user = Uuid::new_v4().to_string();
+        let (status, game) = call(&app, Some(&user), "POST", "/games/music",
+            json!({"kind":"guess","mode":"single","scopes":scopes})).await;
+        assert_eq!(status, expected);
+        if status == StatusCode::OK {
+            let room = ROOMS.lock().await.remove(game["gameId"].as_str().unwrap()).unwrap();
+            let ids: HashSet<_> = room.puzzles.iter().map(|p| p.song.id.as_str()).collect();
+            assert_eq!(ids.len(), 5);
+            assert!(ids.iter().all(|id| scopes.contains(&SONG_SCOPES[id])));
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn scoped_guess_draws_five_songs_and_matches_only_the_same_scope() {
     use axum::http::StatusCode;
     use serde_json::json;
@@ -509,7 +541,11 @@ async fn full_artwork_source_is_current_round_member_only_and_reused_across_stag
     let id=game["gameId"].as_str().unwrap();
     assert_eq!(game["phase"],"loading");
     assert_eq!(game["artworkSource"]["round"],1);
-    assert_eq!(game["artworkSource"].as_object().unwrap().len(),3);
+    assert_eq!(game["artworkSource"].as_object().unwrap().len(),4);
+    let song = ROOMS.lock().await.get(id).unwrap().puzzles[0].song.id.clone();
+    assert_eq!(game["artworkSource"]["thumbnailKey"],thumbnail_key(id,1,1,&song));
+    assert_ne!(thumbnail_key(id,1,1,&song), thumbnail_key(id,2,1,&song));
+    assert_eq!(thumbnail_key("game",1,1,"PierrotFixer.ルゼ"),"f54196765860cf2b58735c8088ab2aa0");
     let base=format!("/games/music/{id}/artwork");
     let path=format!("{base}?source=full&round=1");
     assert_eq!(call(&app,None,"GET",&path,json!({})).await.0,StatusCode::UNAUTHORIZED);

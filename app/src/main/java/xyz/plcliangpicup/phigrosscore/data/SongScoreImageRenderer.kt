@@ -46,7 +46,7 @@ class SongScoreImageRenderer(context: Context) {
 
     fun cachedFile(songId: String, style: SongScoreImageStyle, timeRewind: Boolean = false, legacyRevision: String? = null): File = File(
         File(appContext.filesDir, if (timeRewind) "$SONG_IMAGE_DIR/time-rewind" else SONG_IMAGE_DIR),
-        "song-$CACHE_RENDER_VERSION-${style.preferenceValue}-${stableKey(songId)}${if (timeRewind) legacyRevision?.let { "-${it.take(16)}" }.orEmpty() else ""}.png",
+        "song-$CACHE_RENDER_VERSION-${style.preferenceValue}-${stableKey(artworkCacheId(songId))}${if (timeRewind) legacyRevision?.let { "-${it.take(16)}" }.orEmpty() else ""}.png",
     )
 
     suspend fun render(song: SongScoreResult, style: SongScoreImageStyle, timeRewind: Boolean = false, legacyRevision: String? = null): File = withContext(Dispatchers.IO) {

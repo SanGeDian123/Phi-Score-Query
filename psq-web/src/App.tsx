@@ -22,6 +22,7 @@ import { SupportDialog } from './Support';
 import './styles.css';
 import './app-ui.css';
 import './app-motion.css';
+import './beta/beta.css';
 const nav = [
   { page: 'home', label: '概览', icon: Home }, { page: 'scores', label: 'B30', icon: ChartNoAxesCombined }, { page: 'song', label: '单曲', icon: Music2 },
   { page: 'leaderboard', label: '排行榜', icon: Trophy }, { page: 'image', label: '图片', icon: Image }, { page: 'more', label: '更多', icon: MoreHorizontal }, { page: 'settings', label: '设置', icon: SettingsIcon },
@@ -29,8 +30,13 @@ const nav = [
 
 function currentRoute() { const route = location.hash.slice(1) || 'home'; return route === 'constants' ? 'song' : route; }
 function decodeRoute(value: string) { try { return decodeURIComponent(value); } catch { return value; } }
+import { Advice } from './beta/Advice';
+import { BanPick } from './beta/BanPick';
+const beta = import.meta.env.BASE_URL === '/test/';
+document.documentElement.classList.add('psq-modern');
+if (beta) document.documentElement.classList.add('psq-beta');
 function Shell() {
-  useEffect(() => { document.title = 'Phi Score Query'; const manifest = document.createElement('link'); manifest.rel = 'manifest'; manifest.href = '/manifest.webmanifest'; document.head.append(manifest); return () => manifest.remove(); }, []);
+  useEffect(() => { document.title = beta ? 'Phi Score Query · 测试版' : 'Phi Score Query'; const manifest = document.createElement('link'); manifest.rel = 'manifest'; manifest.href = import.meta.env.BASE_URL + 'manifest.webmanifest'; document.head.append(manifest); return () => manifest.remove(); }, []);
   const { account, checking, loginEnabled, preferences, snapshot, offline, toast, announcements, moderation, notificationCount, feedbackCount, timeRewind } = usePSQ();
   useEffect(() => { if (!checking && !account && !loginEnabled) location.replace('/'); }, [checking, account, loginEnabled]);
   const [route, setRoute] = useState(currentRoute), [drawer, setDrawer] = useState(false), [install, setInstall] = useState(false), [announcement, setAnnouncement] = useState<any>(null), [update, setUpdate] = useState(false);
@@ -81,8 +87,8 @@ function Shell() {
     announcements[0]?.id, install, update, pwa.updateReady, iosGuide.open, sponsorVisit]);
   const visibleNav = nav.filter(item => !timeRewind || ['home','scores','image','song','constants','settings'].includes(item.page)).map(item => item.page === 'scores' && timeRewind ? { ...item, label: 'B19' } : item);
   useEffect(() => { if (timeRewind && !['home','scores','image','song','constants','settings'].includes(page)) go('home'); }, [timeRewind, page, go]);
-  const active = page === 'rks-trend' ? 'home' : ['analysis', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'music-guess', 'music-letter', 'suggestions'].includes(page) ? 'more' : ['feedback', 'moderation'].includes(page) ? 'settings' : page;
-  const content = page === 'rks-trend' && !timeRewind ? <RksTrend go={go} /> : page === 'home' ? <Overview go={go} /> : page === 'scores' ? <Scores go={go} /> : page === 'song' ? id ? <SongDetail id={id} difficulty={routeQuery.get('difficulty') || undefined} returnTo={routeQuery.get('from') === 'analysis' ? 'analysis' : 'song'} go={go} /> : <SongSearch go={go} /> : page === 'constants' ? <ConstantTable go={go} /> : page === 'leaderboard' ? <Leaderboard go={go} /> : page === 'image' ? <Images /> : page === 'analysis' && !timeRewind ? <ComprehensiveAnalysis go={go} /> : page === 'more' ? <More go={go} /> : page === 'calculator' ? <CalculatorPage go={go} /> : page === 'custom' ? <CustomRanking go={go} /> : page === 'achievement' ? <Achievement go={go} /> : page === 'checkin' ? <Checkin go={go} /> : page === 'music-guess' || page === 'music-letter' ? <MusicGames kind={page === 'music-guess' ? 'guess' : 'letter'} go={go} /> : page === 'guess' ? <Guess go={go} /> : page === 'suggestions' ? <Suggestions go={go} postId={id || undefined} /> : page === 'feedback' ? <Feedback go={go} create={id === 'new'} /> : page === 'moderation' ? <Moderation go={go} /> : <Settings go={go} pwa={pwa} />;
+  const active = page === 'rks-trend' ? 'home' : ['advice','bp','analysis', 'calculator', 'custom', 'achievement', 'checkin', 'guess', 'music-guess', 'music-letter', 'suggestions'].includes(page) ? 'more' : ['feedback', 'moderation'].includes(page) ? 'settings' : page;
+  const content = !timeRewind && page === 'advice' ? <Advice go={go}/> : !timeRewind && page === 'bp' ? <BanPick go={go}/> : page === 'rks-trend' && !timeRewind ? <RksTrend go={go} /> : page === 'home' ? <Overview go={go} /> : page === 'scores' ? <Scores go={go} /> : page === 'song' ? id ? <SongDetail id={id} difficulty={routeQuery.get('difficulty') || undefined} returnTo={routeQuery.get('from') === 'analysis' ? 'analysis' : 'song'} go={go} /> : <SongSearch go={go} /> : page === 'constants' ? <ConstantTable go={go} /> : page === 'leaderboard' ? <Leaderboard go={go} /> : page === 'image' ? <Images /> : page === 'analysis' && !timeRewind ? <ComprehensiveAnalysis go={go} /> : page === 'more' ? <More go={go} /> : page === 'calculator' ? <CalculatorPage go={go} /> : page === 'custom' ? <CustomRanking go={go} /> : page === 'achievement' ? <Achievement go={go} /> : page === 'checkin' ? <Checkin go={go} /> : page === 'music-guess' || page === 'music-letter' ? <MusicGames kind={page === 'music-guess' ? 'guess' : 'letter'} go={go} /> : page === 'guess' ? <Guess go={go} /> : page === 'suggestions' ? <Suggestions go={go} postId={id || undefined} /> : page === 'feedback' ? <Feedback go={go} create={id === 'new'} /> : page === 'moderation' ? <Moderation go={go} /> : <Settings go={go} pwa={pwa} />;
   const primary = timeRewind ? ['home', 'scores', 'image', 'song', 'settings'] : ['home', 'scores', 'song', 'more'];
   const swipeStart = (e: React.PointerEvent) => { if (!preferences.swipeNavigation || e.pointerType === 'mouse' || (e.target as Element).closest('input,textarea,button,select,.chip-scroll,.tabs,.image-viewer')) return; pointer.current = { x: e.clientX, y: e.clientY, at: Date.now() }; };
   const swipeEnd = (e: React.PointerEvent) => { const from = pointer.current; pointer.current = null; if (!from || Date.now() - from.at > 650 || Math.abs(e.clientY - from.y) > 45 || Math.abs(e.clientX - from.x) < 110) return; const index = primary.indexOf(page), next = index + (e.clientX < from.x ? 1 : -1); if (index >= 0 && next >= 0 && next < primary.length) go(primary[next]); };

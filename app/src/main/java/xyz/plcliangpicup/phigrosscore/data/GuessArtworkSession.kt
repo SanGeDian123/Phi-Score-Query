@@ -1,14 +1,36 @@
 package xyz.plcliangpicup.phigrosscore.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
+import okio.ByteString.Companion.decodeHex
+import java.security.MessageDigest
 
-/** One full source per round; every clue and the final reveal are produced from that source. */
-internal class GuessArtworkSession {
+/** Resolve a round against the packaged index once. Never open a path supplied by the room. */
+internal class GuessArtworkSession(private val context: Context? = null) {
+    private suspend fun thumbnail(game: MusicGameStatus): Bitmap? {
+        val app = context ?: return null
+        val token = game.artworkSource?.thumbnailKey ?: return null
+        if (token.length != 32) return null
+        val expected = runCatching { token.decodeHex().toByteArray() }.getOrNull() ?: return null
+        return withContext(Dispatchers.IO) {
+            val prefix = "psq-guess-v1\n${game.gameId}\n${game.matchNumber}\n${game.round}\n".toByteArray()
+            val sha = MessageDigest.getInstance("SHA-256")
+            val match = BundledCovers.index(app).entries.firstOrNull { (id, _) ->
+                sha.update(prefix)
+                val digest = sha.digest(id.toByteArray())
+                expected.indices.all { digest[it] == expected[it] }
+            } ?: return@withContext null
+            ensureActive()
+            try {
+                app.assets.open("covers/${match.value}").use { BitmapFactory.decodeStream(it) }
+            } catch (_: java.io.IOException) { null }
+        }
+    }
     private val lock=Mutex()
     private var key:String?=null
     private var source:Bitmap?=null
@@ -17,7 +39,7 @@ internal class GuessArtworkSession {
         val descriptor=checkNotNull(game.artworkSource)
         check(descriptor.round==game.round){"曲绘轮次已变化"}
         val requested="${game.matchKey}/${game.round}"
-        var original=source.takeIf {key==requested}
+        var original=source.takeIf {key==requested} ?: thumbnail(game)
         if(original==null) {
             val bytes=fetch()
             original=withContext(Dispatchers.Default) {
@@ -26,9 +48,9 @@ internal class GuessArtworkSession {
                 check(bounds.outWidth in 1..2048&&bounds.outHeight in 1..2048){"曲绘数据不可用，请重试"}
                 checkNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inPreferredConfig=Bitmap.Config.ARGB_8888;inScaled=false})){"曲绘读取失败，请重试"}
             }
-            currentCoroutineContext().ensureActive()
-            key=requested;source=original
         }
+        currentCoroutineContext().ensureActive()
+        key=requested;source=original
         val image=original
         withContext(Dispatchers.Default) {
             if(game.phase !in setOf("loading","playing"))return@withContext checkNotNull(image.copy(Bitmap.Config.ARGB_8888,false))

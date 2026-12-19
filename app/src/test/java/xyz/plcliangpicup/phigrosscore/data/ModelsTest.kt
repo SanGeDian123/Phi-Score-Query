@@ -398,7 +398,7 @@ class ModelsTest {
     }
 
     @Test
-    fun `remote catalog overrides metadata while keeping bundled chart details`() {
+    fun `prefer bundled metadata and constants but fill missing charts`() {
         val bundled = SongInfo(
             id = "new.song",
             name = "Old Name",
@@ -417,9 +417,11 @@ class ModelsTest {
 
         val merged = mergeRemoteSong(remote, bundled)
 
-        assertEquals("Server Name", merged.name)
+        assertEquals("Old Name", merged.name)
+        assertEquals("Old Composer", merged.composer)
+        assertEquals("Old Illustrator", merged.illustrator)
         assertEquals("Legacy Chapter", merged.chapter)
-        assertEquals(13.4, merged.chartConstants["IN"]!!, 0.0)
+        assertEquals(13.0, merged.chartConstants["IN"]!!, 0.0)
         assertEquals(900, merged.charts.first { it.difficulty == "IN" }.noteCount)
         assertEquals("Charter", merged.charts.first { it.difficulty == "IN" }.charter)
         assertEquals(15.2, merged.charts.first { it.difficulty == "AT" }.chartConstant!!, 0.0)

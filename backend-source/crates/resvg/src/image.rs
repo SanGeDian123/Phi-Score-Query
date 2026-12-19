@@ -73,11 +73,11 @@ mod raster_images {
         type Key = (u8, [u8; 32]);
         static CACHE: OnceLock<Cache<Key, Arc<tiny_skia::Pixmap>>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Cache::builder()
-            .max_capacity(24 * 1024 * 1024)
+            .max_capacity(64 * 1024 * 1024)
             .weigher(|_: &Key, value: &Arc<tiny_skia::Pixmap>| {
                 value.data().len().min(u32::MAX as usize) as u32
             })
-            .time_to_idle(std::time::Duration::from_secs(120))
+            .time_to_idle(std::time::Duration::from_secs(30 * 60))
             .build());
         // Key the original compressed content, including the decoder kind.
         // A replaced cover at the same path immediately gets a distinct key.

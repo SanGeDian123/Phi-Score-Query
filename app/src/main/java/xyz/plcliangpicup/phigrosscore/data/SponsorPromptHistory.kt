@@ -10,6 +10,14 @@ private const val FIRST_PROMPT_VISIT = 5
 private const val REPEAT_VISITS = 10
 private val repeatInterval = Duration.ofHours(48).toMillis()
 
+// Keep the opt-out separate from the nickname preference and from other logins.
+internal fun suppressSponsorPrompt(preferences: SharedPreferences, owner: String) {
+    preferences.edit().putBoolean("sponsor_prompt_disabled_$owner", true).apply()
+}
+
+internal fun sponsorPromptSuppressed(preferences: SharedPreferences, owner: String?): Boolean =
+    owner == null || preferences.getBoolean("sponsor_prompt_disabled_$owner", false)
+
 internal fun claimSponsorPromptForVisit(
     preferences: SharedPreferences,
     now: Long = System.currentTimeMillis(),

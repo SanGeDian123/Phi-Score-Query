@@ -183,7 +183,7 @@ pub async fn get_decrypted_save_from_meta(
                 archive_len, limits.max_zip_entries
             )));
         }
-        let mut matched_count = 0usize;
+        let mut seen = Vec::with_capacity(5);
         for idx in 0..archive_len {
             let mut f = archive.by_index(idx)?;
             let name = {
@@ -194,19 +194,9 @@ pub async fn get_decrypted_save_from_meta(
                 name.as_str(),
                 "gameRecord" | "gameKey" | "gameProgress" | "user" | "settings"
             );
-            if !supported {
+            if !supported || seen.contains(&name) {
                 continue;
             }
-            if (name == "gameRecord" && game_record_entry.is_some())
-                || (name == "gameKey" && game_key.is_some())
-                || (name == "gameProgress" && game_progress.is_some())
-                || (name == "user" && user.is_some())
-                || (name == "settings" && settings.is_some())
-            {
-                continue;
-            }
-
-            matched_count = matched_count.saturating_add(1);
             // zip entry 通常携带 size 信息，预分配可以显著减少扩容次数。
             let size = usize::try_from(f.size()).unwrap_or(usize::MAX);
             let mut enc = Vec::with_capacity(size.min(ZIP_ENTRY_PREALLOC_CAP));
@@ -222,17 +212,30 @@ pub async fn get_decrypted_save_from_meta(
                 game_record_entry = Some(plain);
             } else {
                 match name.as_str() {
-                    "gameKey" => game_key = Some(super::parser::parse_game_key_entry(&plain)?),
-                    "gameProgress" => {
-                        game_progress = Some(super::parser::parse_game_progress_entry(&plain)?);
+                    "gameKey" => {
+                        game_key =
+                            optional_entry(&name, &plain, super::parser::parse_game_key_entry)?
                     }
-                    "user" => user = Some(super::parser::parse_user_entry(&plain)?),
-                    "settings" => settings = Some(super::parser::parse_settings_entry(&plain)?),
+                    "gameProgress" => {
+                        game_progress = optional_entry(
+                            &name,
+                            &plain,
+                            super::parser::parse_game_progress_entry,
+                        )?;
+                    }
+                    "user" => {
+                        user = optional_entry(&name, &plain, super::parser::parse_user_entry)?
+                    }
+                    "settings" => {
+                        settings =
+                            optional_entry(&name, &plain, super::parser::parse_settings_entry)?
+                    }
                     _ => {}
                 }
             }
 
-            if matched_count >= 5 {
+            seen.push(name);
+            if seen.len() == 5 {
                 break;
             }
         }
@@ -283,6 +286,22 @@ pub async fn get_decrypted_save_from_meta(
         summary_parsed,
         updated_at,
     })
+}
+
+// 仅辅助条目数据不足时降级。成绩、解密和其他解析错误仍然上报。
+fn optional_entry<T>(
+    name: &str,
+    bytes: &[u8],
+    parse: fn(&[u8]) -> Result<T, phi_save_codec::CodecError>,
+) -> Result<Option<T>, SaveProviderError> {
+    match parse(bytes) {
+        Ok(value) => Ok(Some(value)),
+        Err(phi_save_codec::CodecError::NotEnoughData) => {
+            tracing::warn!(entry = name, version = ?bytes.first(), size = bytes.len(), "存档辅助条目数据不足，已跳过");
+            Ok(None)
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 async fn download_encrypted_save(url: &str, max_bytes: usize) -> Result<Bytes, SaveProviderError> {
@@ -384,6 +403,79 @@ mod tests {
     use flate2::Compression;
     use flate2::write::{GzEncoder, ZlibEncoder};
     use std::io::Write;
+
+    #[test]
+    fn truncated_optional_entries_do_not_block_scores() {
+        use super::super::parser::*;
+        assert!(
+            optional_entry("gameKey", &[1], parse_game_key_entry)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            optional_entry("gameProgress", &[1], parse_game_progress_entry)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            optional_entry("user", &[], parse_user_entry)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            optional_entry("settings", &[], parse_settings_entry)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            optional_entry("gameProgress", &[0], parse_game_progress_entry)
+                .unwrap()
+                .is_some()
+        );
+        assert!(record_parser::parse_game_record_bytes(&[], &ChartConstantsMap::new()).is_err());
+    }
+
+    #[test]
+    fn binary_records_with_incomplete_p3_keep_all_scores() {
+        use crate::rks_contract::engine::{
+            RksRecord, calculate_chart_rks, calculate_player_rks_details,
+        };
+        for count in 0..=3 {
+            // 一首歌、三个难度，依次替换为 AP。
+            let mut bytes = vec![1, 1, 3, b's', b'.', b'0', 26, 7, 0];
+            for i in 0..3 {
+                let (score, acc): (i32, f32) = if i < count {
+                    (1_000_000, 100.0)
+                } else {
+                    (960_000, 95.0)
+                };
+                bytes.extend(score.to_le_bytes());
+                bytes.extend(acc.to_le_bytes());
+            }
+            let parsed =
+                record_parser::parse_game_record_bytes(&bytes, &ChartConstantsMap::new()).unwrap();
+            let records: Vec<_> = parsed["s"]
+                .iter()
+                .map(|r| {
+                    let acc = f64::from(r.accuracy);
+                    RksRecord {
+                        song_id: "s".into(),
+                        difficulty: r.difficulty,
+                        score: r.score,
+                        acc,
+                        rks: calculate_chart_rks(acc, 12.0),
+                        chart_constant: 12.0,
+                    }
+                })
+                .collect();
+            assert_eq!(records.len(), 3);
+            let (exact, _) = calculate_player_rks_details(&records);
+            let expected = (f64::from(count) * 24.0
+                + f64::from(3 - count) * calculate_chart_rks(95.0, 12.0))
+                / 30.0;
+            assert!((exact - expected).abs() < 1e-10);
+        }
+    }
 
     #[test]
     fn try_decompress_zip_magic_returns_raw() {

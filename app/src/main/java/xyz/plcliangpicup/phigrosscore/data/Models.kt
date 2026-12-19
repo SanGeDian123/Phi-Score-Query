@@ -49,10 +49,20 @@ internal fun AppAnnouncement.isDisplayableAfter(lastSeenId: String?): Boolean =
 internal fun AppAnnouncementFeed.displayableItems(): List<AppAnnouncement> =
     items.filter(AppAnnouncement::isDisplayable).distinctBy(AppAnnouncement::id)
 
-enum class B30ImageStyle(val preferenceValue: String) {
-    CLASSIC("classic"),
-    MINIMAL("minimal"),
-    PHI_PLUGIN("phi-plugin");
+enum class B30ImageStyle(val preferenceValue: String, internal val serverTemplate: String?) {
+    CLASSIC("classic", null),
+    MINIMAL("minimal", "minimal"),
+    PHI_PLUGIN("phi-plugin", "phi-plugin"),
+    NOISE_DOMAIN("noise-domain", "phi-plugin"),
+    LEGACY("legacy", "phi-plugin");
+
+    val b30Only get() = this == NOISE_DOMAIN || this == LEGACY
+    internal fun b30Template(rewind: Boolean): String? = when {
+        rewind -> serverTemplate
+        this == NOISE_DOMAIN -> "noise-domain"
+        this == LEGACY -> "legacy-b30"
+        else -> serverTemplate
+    }
 
     companion object {
         fun fromPreference(value: String?): B30ImageStyle =

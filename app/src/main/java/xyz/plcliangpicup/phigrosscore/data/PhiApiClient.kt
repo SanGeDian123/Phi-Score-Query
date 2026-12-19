@@ -28,10 +28,11 @@ import java.util.concurrent.TimeUnit
 class PhiApiClient(
     private val baseUrl: String,
     private val json: Json,
+    http: OkHttpClient.Builder = ResourceHttp.builder(),
 ) {
     private val moderationRefreshEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val moderationRefreshRequests = moderationRefreshEvents.asSharedFlow()
-    private val client = ResourceHttp.builder()
+    private val client = http
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -468,22 +469,19 @@ class PhiApiClient(
         legacyRevision: String? = null,
         nickname: String? = null,
     ): ByteArray {
+        val usePhiTemplate = style.serverTemplate == "phi-plugin"
         val requestBody = buildJsonObject {
-            put("n", if (timeRewind) { if (style == B30ImageStyle.PHI_PLUGIN) 21 else 19 } else if (style == B30ImageStyle.PHI_PLUGIN) 33 else 27)
+            put("n", if (timeRewind) { if (usePhiTemplate) 21 else 19 } else if (usePhiTemplate) 33 else 27)
             nickname?.takeIf { it.isNotBlank() }?.let { put("nickname", it) }
             put("theme", if (isDarkTheme) "black" else "white")
             // 栅格图可直接读取服务端本地曲绘，避免把 30 张大图先转成 Base64 再解码。
             put("embedImages", false)
             put("appVersion", BuildConfig.VERSION_NAME)
         }.toString()
-        val templateQuery = when (style) {
-            B30ImageStyle.CLASSIC -> ""
-            B30ImageStyle.MINIMAL -> "&template=minimal"
-            B30ImageStyle.PHI_PLUGIN -> "&template=phi-plugin"
-        }
+        val templateQuery = style.b30Template(timeRewind)?.let { "&template=$it" }.orEmpty()
         return executeBytes(
             Request.Builder()
-                .url(url("api/v2/image/bn?format=png&width=$width$templateQuery${if (timeRewind) "&time_rewind=true" else ""}${legacyRevision?.let { "&time_rewind_revision=$it" }.orEmpty()}"))
+                .url(url("api/v2/image/bn?format=webp&webp_quality=94&width=$width$templateQuery${if (timeRewind) "&time_rewind=true" else ""}${legacyRevision?.let { "&time_rewind_revision=$it" }.orEmpty()}"))
                 .header("Authorization", "Bearer $accessToken")
                 .post(requestBody.toRequestBody(jsonMediaType))
                 .build(),
@@ -506,11 +504,7 @@ class PhiApiClient(
             put("embedImages", false)
             put("appVersion", BuildConfig.VERSION_NAME)
         }.toString()
-        val templateQuery = when (style) {
-            B30ImageStyle.CLASSIC -> ""
-            B30ImageStyle.MINIMAL -> "&template=minimal"
-            B30ImageStyle.PHI_PLUGIN -> "&template=phi-plugin"
-        }
+        val templateQuery = style.serverTemplate?.let { "&template=$it" }.orEmpty()
         return executeBytes(
             Request.Builder()
                 .url(url("api/v2/image/bestn?format=png&width=$width$templateQuery"))
@@ -535,14 +529,10 @@ class PhiApiClient(
             put("embedImages", false)
             put("appVersion", BuildConfig.VERSION_NAME)
         }.toString()
-        val templateQuery = when (style) {
-            B30ImageStyle.CLASSIC -> ""
-            B30ImageStyle.MINIMAL -> "&template=minimal"
-            B30ImageStyle.PHI_PLUGIN -> "&template=phi-plugin"
-        }
+        val templateQuery = style.serverTemplate?.let { "&template=$it" }.orEmpty()
         return executeBytes(
             Request.Builder()
-                .url(url("api/v2/image/p30?format=png&width=$width$templateQuery${if (timeRewind) "&time_rewind=true" else ""}"))
+                .url(url("api/v2/image/p30?format=webp&webp_quality=94&width=$width$templateQuery${if (timeRewind) "&time_rewind=true" else ""}"))
                 .header("Authorization", "Bearer $accessToken")
                 .post(requestBody.toRequestBody(jsonMediaType))
                 .build(),
@@ -574,11 +564,7 @@ class PhiApiClient(
                 }
             })
         }.toString()
-        val templateQuery = when (style) {
-            B30ImageStyle.CLASSIC -> ""
-            B30ImageStyle.MINIMAL -> "&template=minimal"
-            B30ImageStyle.PHI_PLUGIN -> "&template=phi-plugin"
-        }
+        val templateQuery = style.serverTemplate?.let { "&template=$it" }.orEmpty()
         return executeBytes(
             Request.Builder()
                 .url(url("api/v2/image/bn/user?format=png&width=$width$templateQuery"))
@@ -727,7 +713,11 @@ class PhiApiClient(
 
     suspend fun createFeedback(token: String, draft: FeedbackDraft): Feedback = executeJson(
         Request.Builder().url(url("api/v2/feedback")).header("Authorization", "Bearer $token")
-            .post(json.encodeToString(draft).toRequestBody(jsonMediaType)).build(),
+            .post(
+                json.encodeToString(
+                    draft.copy(appVersion = BuildConfig.VERSION_NAME, appVersionCode = BuildConfig.VERSION_CODE),
+                ).toRequestBody(jsonMediaType),
+            ).build(),
     )
     suspend fun feedbackList(token: String, offset: Int = 0, notifications: Boolean = false): List<Feedback> = executeJson(
         Request.Builder().url(url(if (notifications) "api/v2/feedback/notifications" else "api/v2/feedback/mine?offset=$offset"))
@@ -794,6 +784,11 @@ class PhiApiClient(
         Request.Builder().url(url("api/v2/app/sponsors")).header("Cache-Control", "no-cache").get().build(),
     )
 
+    suspend fun sponsorThanks(accessToken: String): List<String> = executeJson(
+        Request.Builder().url(url("api/v2/app/sponsors/me/thanks"))
+            .header("Authorization", "Bearer $accessToken").build(),
+    )
+
     suspend fun sponsorSettings(accessToken: String, visible: Boolean? = null): SponsorSettings = executeJson(
         Request.Builder().url(url("api/v2/app/sponsors/me"))
             .header("Authorization", "Bearer $accessToken")
@@ -806,8 +801,9 @@ class PhiApiClient(
     suspend fun downloadAppUpdate(
         update: AppUpdateManifest,
         destination: File,
+        installed: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): File = updateDownloader.download(update, destination, onProgress)
+    ): File = updateDownloader.download(update, destination, installed, onProgress)
 
     internal suspend fun renderComprehensiveAnalysis(token: String, analysis: ComprehensiveAnalysis): ByteArray {
         val encode = { value: String -> java.net.URLEncoder.encode(value, "UTF-8") }

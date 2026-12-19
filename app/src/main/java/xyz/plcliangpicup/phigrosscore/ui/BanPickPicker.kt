@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -34,19 +35,19 @@ import xyz.plcliangpicup.phigrosscore.data.bpLevels
 import java.util.Locale
 
 private fun BpChart.rating() = String.format(Locale.ROOT, "%.1f", constant)
-private val difficultyTints = listOf(BpGreen, BpCyan, BpRed, BpYellow)
+
 
 @Composable
 internal fun BpTag(text: String, color: Color) {
-    Surface(color = color.copy(alpha = .095f), shape = BpShape, border = BorderStroke(1.dp, color.copy(alpha = .28f))) {
+    Surface(color = color.copy(alpha = .095f), shape = MaterialTheme.shapes.extraSmall) {
         Text(text, Modifier.padding(horizontal = 7.dp, vertical = 4.dp), color = color, style = MaterialTheme.typography.labelMedium)
     }
 }
 
 @Composable
-private fun BpArtwork(chart: BpChart, modifier: Modifier = Modifier.size(width = 72.dp, height = 46.dp)) {
+internal fun BpArtwork(chart: BpChart, modifier: Modifier = Modifier.size(width = 72.dp, height = 46.dp)) {
     val context = LocalContext.current
-    Box(modifier.clip(BpShape).background(Color(0xFF1B293E)), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(MaterialTheme.shapes.small).background(AppSurfaceRaised), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.Image, null, tint = BpMuted.copy(alpha = .65f), modifier = Modifier.size(21.dp))
         AsyncImage(remember(context, chart.id) { lowArtworkRequest(context, chart.id, illustrationUrl(chart.id)) },
             null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
@@ -54,16 +55,30 @@ private fun BpArtwork(chart: BpChart, modifier: Modifier = Modifier.size(width =
 }
 
 @Composable
-internal fun BpTrackPicker(chart: BpChart?, enabled: Boolean, open: () -> Unit) {
+internal fun BpTrackPicker(chart: BpChart?, composer: String, enabled: Boolean, tint: Color, open: () -> Unit) {
     Surface(onClick = open, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = BpShape,
-        color = BpSheetColor, border = BorderStroke(1.dp, BpCyan.copy(alpha = .4f))) {
-        Row(Modifier.padding(10.dp).heightIn(min = 47.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (chart != null) BpArtwork(chart)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(chart?.name ?: "打开曲库", fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                chart?.let { Text("更换曲目", color = BpMuted, style = MaterialTheme.typography.labelMedium) }
+        color = if (chart == null) tint.copy(alpha = .07f) else AppSurfaceRaised) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 148.dp), contentAlignment = Alignment.Center) {
+            if (chart == null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.LibraryMusic, null, Modifier.size(32.dp), tint = tint)
+                    Text("打开曲库", color = tint, style = MaterialTheme.typography.titleMedium)
+                }
+            } else {
+                BpArtwork(chart, Modifier.matchParentSize())
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                    listOf(Color.Transparent, Color.Black.copy(alpha = .82f)))))
+                Row(Modifier.align(Alignment.BottomStart).padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(chart.name, color = Color.White, style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (composer.isNotBlank()) Text(composer, color = Color.White.copy(alpha = .85f),
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Default.LibraryMusic, "更换曲目", tint = Color.White)
+                }
             }
-            Icon(Icons.Default.LibraryMusic, if (chart == null) null else "打开曲库", tint = BpCyan)
         }
     }
 }
@@ -75,14 +90,14 @@ internal fun BpDifficultyChoices(pool: List<BpChart>, slots: List<Int>, selected
         bpLevels.forEach { level ->
             val slot = byLevel[level] ?: return@forEach
             val chart = pool[slot]
-            val tint = if (selected == slot) BpYellow else BpCyan
+            val tint = difficultyInk(level)
             Surface(
-                modifier = Modifier.clip(BpShape).selectable(selected == slot, enabled, Role.RadioButton) { choose(slot) },
+                modifier = Modifier.weight(1f).widthIn(min = 68.dp).clip(BpShape).selectable(selected == slot, enabled, Role.RadioButton) { choose(slot) },
                 shape = BpShape, color = tint.copy(alpha = if (selected == slot) .17f else .07f),
                 border = BorderStroke(1.dp, tint.copy(alpha = if (selected == slot) .62f else .25f)),
             ) {
                 Text("${chart.level} ${chart.rating()}", color = tint, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight().padding(horizontal = 9.dp, vertical = 7.dp))
+                    modifier = Modifier.heightIn(min = 48.dp).wrapContentSize().padding(horizontal = 4.dp, vertical = 7.dp))
             }
         }
     }
@@ -94,7 +109,6 @@ internal fun BpLibrary(
     pool: List<BpChart>, songs: Map<String, List<Int>>, catalog: Map<String, SongInfo>,
     selected: String?, wide: Boolean, initialQuery: String, onDismiss: () -> Unit, choose: (String, String?) -> Unit,
 ) {
-    BpBlurBehindWindow()
     val content: @Composable () -> Unit = { BpLibraryContent(pool, songs, catalog, selected, initialQuery, onDismiss, choose) }
     if (wide) Dialog(onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.widthIn(max = 630.dp).fillMaxWidth(.86f).fillMaxHeight(.80f),
@@ -113,15 +127,16 @@ private fun BpLibraryContent(
 ) {
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    val matches = remember(query, filter, songs, pool, catalog) {
+    val aliasIds = rememberBpAliasIds(query)
+    val matches = remember(query, filter, songs, pool, catalog, aliasIds) {
         val words = query.trim().split(Regex("\\s+")).filter(String::isNotEmpty)
         songs.entries.filter { (id, slots) ->
             val info = catalog[id]
             val chart = pool[slots.first()]
             (filter == null || slots.any { pool[it].level == filter }) &&
-                words.all { word ->
+                (id in aliasIds || words.all { word ->
                     listOf(id, chart.name, info?.chapter, info?.composer).any { it?.contains(word, ignoreCase = true) == true }
-                }
+                })
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -130,14 +145,15 @@ private fun BpLibraryContent(
             Text("${matches.size} 首", color = BpMuted, style = MaterialTheme.typography.labelMedium)
             IconButton(onClick = dismiss) { Icon(Icons.Default.Close, "关闭曲库", tint = BpCyan) }
         }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索曲名、曲包或曲师") }, singleLine = true,
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索曲名、别名、曲包或曲师") }, singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, null) },
             trailingIcon = {
                 if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "清空搜索") }
             })
         FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             (listOf<String?>(null) + bpLevels).forEach { tier ->
-                FilterChip(filter == tier, { filter = tier }, label = { Text(tier ?: "全部") })
+                if (tier == null) FilterChip(filter == null, { filter = null }, label = { Text("全部") })
+                else BpLevelFilter(tier, filter == tier) { filter = tier }
             }
         }
         if (matches.isEmpty()) Text("没有匹配的可用曲目", color = BpMuted, modifier = Modifier.padding(vertical = 16.dp))
@@ -145,9 +161,8 @@ private fun BpLibraryContent(
             items(matches, key = { it.key }) { (id, slots) ->
                 val chart = pool[slots.first()]
                 val info = catalog[id]
-                val tint = if (id == selected) BpYellow else BpLine
-                Surface(onClick = { choose(id, filter) }, modifier = Modifier.fillMaxWidth(), color = BpPanelColor, shape = BpShape,
-                    border = BorderStroke(1.dp, tint.copy(alpha = .8f))) {
+                val active = id == selected
+                Surface(onClick = { choose(id, filter) }, modifier = Modifier.fillMaxWidth(), color = if (active) AppAccent.copy(alpha = .10f) else AppSurface, shape = MaterialTheme.shapes.small) {
                     Row(Modifier.padding(9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         BpArtwork(chart, Modifier.size(width = 76.dp, height = 56.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -158,7 +173,7 @@ private fun BpLibraryContent(
                                 color = BpMuted, style = MaterialTheme.typography.labelSmall)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 slots.map { pool[it] }.sortedBy { bpLevels.indexOf(it.level) }.forEach {
-                                    BpTag(it.level, difficultyTints.getOrElse(bpLevels.indexOf(it.level)) { BpCyan })
+                                    BpTag("${it.level} ${it.rating()}", difficultyInk(it.level))
                                 }
                             }
                         }
@@ -179,30 +194,30 @@ private fun BpChartRecord(chart: BpChart, subtitle: String, tint: Color) {
                 Text(chart.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, color = BpMuted, style = MaterialTheme.typography.labelSmall)
             }
-            BpTag("${chart.level} ${chart.rating()}", tint)
+            BpTag("${chart.level} ${chart.rating()}", difficultyInk(chart.level))
         }
     }
 }
 
 @Composable
-internal fun BpSelectionCard(chart: BpChart, player: String, chapter: String, tint: Color) {
-    Surface(Modifier.fillMaxWidth(), shape = BpShape, color = Color.White.copy(alpha = .055f),
-        border = BorderStroke(1.dp, tint.copy(alpha = .26f))) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("${chart.name} [${chart.level}]", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(listOf(player, chapter, chart.rating()).filter(String::isNotBlank).joinToString(" · "),
-                color = BpMuted, style = MaterialTheme.typography.bodySmall)
+internal fun BpSelectionCard(chart: BpChart, player: String, chapter: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        BpArtwork(chart)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(chart.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(listOf(player, chapter).filter(String::isNotBlank).joinToString(" · "),
+                color = BpMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
         }
+        BpTag("${chart.level} ${chart.rating()}", difficultyInk(chart.level))
     }
 }
 
 @Composable
 internal fun BpDialog(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    BpBlurBehindWindow()
     Dialog(onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.widthIn(max = 500.dp).fillMaxWidth(.92f),
-            shape = BpShape, border = BorderStroke(1.dp, Color(0xFF385367)), color = BpSheetColor, contentColor = BpText,
+            shape = MaterialTheme.shapes.large, color = BpSheetColor, contentColor = BpText,
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -221,9 +236,9 @@ internal fun BpSubmitDialog(chart: BpChart, player: String, ban: Boolean, enable
     BpDialog("确认提交", onDismiss) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BpConfirmationField("操作", if (ban) "禁用谱面" else "选择谱面", tint, Modifier.weight(1f))
-            BpConfirmationField("难度", "${chart.level} ${chart.rating()}", BpYellow, Modifier.weight(1f))
+            BpConfirmationField("难度", "${chart.level} ${chart.rating()}", difficultyInk(chart.level), Modifier.weight(1f))
         }
-        BpChartRecord(chart, listOfNotNull(player, chart.version?.let { "v$it" }).joinToString(" · "), tint)
+        BpChartRecord(chart, player, tint)
         Text(if (ban) "禁用后，所有选手都无法再选择这张谱面。" else "选择后，这张谱面将计入本局选曲。", color = BpMuted,
             style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -235,9 +250,9 @@ internal fun BpSubmitDialog(chart: BpChart, player: String, ban: Boolean, enable
 
 @Composable
 private fun BpConfirmationField(label: String, value: String, tint: Color, modifier: Modifier) {
-    Surface(modifier, shape = BpShape, color = BpPanelColor, border = BorderStroke(1.dp, tint.copy(alpha = .30f))) {
+    Surface(modifier, shape = MaterialTheme.shapes.small, color = AppSurfaceRaised) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(3.dp).height(44.dp).background(tint.copy(alpha = .7f)))
+
             Column(Modifier.padding(9.dp)) {
                 Text(label, color = BpMuted, style = MaterialTheme.typography.labelMedium)
                 Text(value, color = tint, style = MaterialTheme.typography.titleMedium)

@@ -60,6 +60,7 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 object FeedbackNavigation {
+    internal val report = MutableStateFlow<LeaderboardEntry?>(null)
     val destination = MutableStateFlow<String?>(null)
     val unread = MutableStateFlow(0)
 }
@@ -197,6 +198,12 @@ fun FeedbackHost(repository: AppRepository, isLoggedIn: Boolean) {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = FeedbackViewModel(repository) as T
     })
+    val report by FeedbackNavigation.report.collectAsState()
+    if (isLoggedIn) report?.let { entry ->
+        key(entry) {
+            ScoreReportSheet(entry, repository) { FeedbackNavigation.report.value = null }
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var renderedDestination by remember { mutableStateOf("mine") }
@@ -212,6 +219,7 @@ fun FeedbackHost(repository: AppRepository, isLoggedIn: Boolean) {
     // Android may still suspend/terminate this process; WorkManager remains the recovery path.
     LaunchedEffect(isLoggedIn) {
         if (!isLoggedIn) {
+            FeedbackNavigation.report.value = null
             vm.clear()
             FeedbackNavigation.destination.value = null
             createFromMine = false

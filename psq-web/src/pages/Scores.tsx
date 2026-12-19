@@ -81,7 +81,7 @@ type SongBrowserOptions = SongFilterOptions & { query: string; view: string; lim
 
 export function SongSearch({ go }: { go: (page: string) => void }) {
   const { songs, account, timeRewind, notify } = usePSQ(), { catalog, summary, available } = useTags();
-  const key = 'psq:song-browser:' + account + ':' + timeRewind;
+  const key = storagePrefix + 'song-browser:' + account + ':' + timeRewind;
   const initial = () => { try { return JSON.parse(sessionStorage.getItem(key) || 'null') || {}; } catch { return {}; } };
   const [options, setOptions] = useState<SongBrowserOptions>(() => ({ ...songFilterDefaults, query: '', view: '谱面', limit: 160, scroll: 0, ...initial() }));
   const current = useRef(options); current.current = options;
@@ -242,7 +242,7 @@ export function Images() {
     {!timeRewind && <Tabs values={['B30', 'P30', 'Best N']} value={tab} onChange={setTab} />}
     {kind === 'Best N' && <label className="field"><span>谱面数量</span><input type="number" inputMode="numeric" min="1" max="200" value={n} onChange={e => setN(e.target.value)} /><small className="muted">至多支持200张谱面</small></label>}
     <div className="card settings-list">
-      <StyleSetting label="生成样式" value={preferences.imageStyle} choices={rankingImageStyles}
+      <StyleSetting label="生成样式" value={(timeRewind || kind !== 'B30') && ['noise-domain','legacy-b30'].includes(preferences.imageStyle) ? 'phi-plugin' : preferences.imageStyle} choices={timeRewind || kind !== 'B30' ? rankingImageStyles.slice(0,3) : rankingImageStyles}
         onChange={value => setPreference('imageStyle', value)} disabled={!!generating} />
     </div>
     <button className="button primary full" disabled={!!generating || (kind === 'Best N' && !valid)} onClick={() => generateImage(kind, Number(n))}><ImageIcon size={19} />{generating === kind ? '正在生成…' : '生成 ' + label + ' 成绩图'}</button>
@@ -251,8 +251,12 @@ export function Images() {
     {viewer && blob && <ImageViewer blob={blob} title={label + ' 成绩图'} onClose={() => setViewer(false)} />}
   </section>;
 }
+import { Report } from '../beta/Report';
+import { Flag } from 'lucide-react';
+import { storagePrefix } from '../storage';
 export function Leaderboard({ go }: { go: (page: string) => void }) {
   const { notify, snapshot } = usePSQ();
+  const [report,setReport] = useState<any>(null);
   const [items, setItems] = useState<any[]>([]), [me, setMe] = useState<any>(null), [total, setTotal] = useState(0), [loading, setLoading] = useState(false), [limit, setLimit] = useState(100), [showTop, setShowTop] = useState(false), [targetRank, setTargetRank] = useState<number | null>(null);
   const seq = useRef(0), sentinel = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null);
   const load = async () => {
@@ -288,12 +292,12 @@ export function Leaderboard({ go }: { go: (page: string) => void }) {
   const ownIndex = items.findIndex(entry => entry.rank === me?.rank);
   const jumpToOwn = () => { if (ownIndex >= 0) { setLimit(value => Math.max(value, ownIndex + 60)); setTargetRank(me.rank); } };
   const percentile = me?.percentile ?? (me?.rank > 0 && total ? (total - me.rank) / total * 100 : 0);
-  return <section className="page leaderboard-page"><PageHeader title="排行榜" subtitle={me ? '共 ' + total.toLocaleString('zh-CN') + ' 位公开玩家' : '公开玩家 RKS 排名'} refresh={load} loading={loading} />
+  return <section className="page leaderboard-page">{report && <Report entry={report} close={()=>setReport(null)}/>}<PageHeader title="排行榜" subtitle={me ? '共 ' + total.toLocaleString('zh-CN') + ' 位公开玩家' : '公开玩家 RKS 排名'} refresh={load} loading={loading} />
     {loading && !me ? <Loading /> : !me ? <Empty title="暂未读取排行榜" detail="刷新后会提交当前存档 RKS，并读取公开 Ranklist。" action={load} label="读取排行榜" /> : <>
       <button className="current-player-rank" onClick={jumpToOwn} aria-label={ownIndex >= 0 ? '跳转到我的排名' : undefined} type="button"><Avatar avatar={snapshot?.avatar} name={snapshot?.nickname || '当前玩家'} /><div className="current-player-copy"><h2><SponsorNickname name={snapshot?.nickname || '当前玩家'} sponsorHighlight={me.sponsorHighlight} /></h2>{!!snapshot?.challengeModeRank && <strong>课题模式 {challengeLabel(snapshot.challengeModeRank)}</strong>}<p>{me.rank > PLAYER_LEADERBOARD_LIMIT ? '当前排名不在前 ' + PLAYER_LEADERBOARD_LIMIT.toLocaleString('zh-CN') + ' 名' : me.rank > 0 ? '超过 ' + fmt(percentile, 2) + '% 的公开玩家' : '刷新存档后生成排名'}</p></div><div className="current-player-score"><strong>{me.rank > 0 ? '#' + me.rank : '--'}</strong><span>{fmt(me.score)} RKS</span></div></button>
       <h2 className="leaderboard-label accent">排名</h2><div className="rank-list" role="list" ref={list}>{items.slice(0, limit).map(entry => {
         const name = entry.nickname?.trim() || entry.alias?.trim() || 'Phigros Player';
-        return <div className="rank-row" role="listitem" aria-label={'#' + entry.rank + ' ' + name + ' · ' + fmt(entry.score) + ' RKS'} key={entry.rank} data-rank={entry.rank}><strong className={'rank-number' + (entry.rank <= 3 ? ' rank-top' : '')}>#{entry.rank}</strong><Avatar avatar={entry.avatar} name={name} /><div className="rank-name"><h3><SponsorNickname name={name} sponsorHighlight={entry.sponsorHighlight} /></h3>{!!entry.challengeModeRank && <span className="accent">课题 {challengeLabel(entry.challengeModeRank)}</span>}</div><div className="rank-score"><strong className="accent">{fmt(entry.score)}</strong><small className="muted">RKS</small></div></div>;
+        return <div className="rank-row" role="listitem" aria-label={'#' + entry.rank + ' ' + name + ' · ' + fmt(entry.score) + ' RKS'} key={entry.rank} data-rank={entry.rank}><strong className={'rank-number' + (entry.rank <= 3 ? ' rank-top' : '')}>#{entry.rank}</strong><Avatar avatar={entry.avatar} name={name} /><div className="rank-name"><h3><SponsorNickname name={name} sponsorHighlight={entry.sponsorHighlight} /></h3>{!!entry.challengeModeRank && <span className="accent">课题 {challengeLabel(entry.challengeModeRank)}</span>}</div><div className="rank-score"><strong className="accent">{fmt(entry.score)}</strong><small className="muted">RKS</small></div>{entry.user && entry.rank !== me.rank && <button className="icon-button" aria-label={'举报 '+name} onClick={()=>setReport(entry)}><Flag size={17}/></button>}</div>;
       })}</div>{!items.length && <p className="leaderboard-empty muted">还没有可公开显示的排行榜记录。玩家刷新存档后会自动加入。</p>}{limit < items.length && <div ref={sentinel} className="list-sentinel" />}
     </>}
     {showTop && <button className="leaderboard-to-top" aria-label="回到排行榜顶部" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}><ChevronUp size={24} /></button>}

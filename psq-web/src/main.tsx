@@ -2,16 +2,19 @@ import React, { lazy, Suspense, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { isAppEntry, isWebsitePreview } from './site';
 import access from '../access.config.json';
-import CountdownPage from './CountdownPage';
 import { localRead, readCache } from './storage';
 import { useLaunchState } from './launch';
 import { StartupBoundary, StartupReady } from './Startup';
 
 const App = lazy(() => import('./App'));
+const CountdownPage = lazy(() => import('./CountdownPage'));
 const LandingPage = lazy(() => import('./LandingPage'));
 const standalone = matchMedia('(display-mode: standalone)').matches || !!(navigator as Navigator & { standalone?: boolean }).standalone;
-function WebsiteContent({ launch }: { launch: ReturnType<typeof useLaunchState> }) {
-  return launch.websiteOpen ? <LandingPage /> : <CountdownPage targetTime={launch.targetTime} clockOffset={launch.clockOffset} />;
+function WebsiteContent({ launch, preview = false }: { launch: ReturnType<typeof useLaunchState>; preview?: boolean }) {
+  if (!launch.resolved) return null;
+  return <StartupReady>{launch.websiteOpen || (preview && launch.loggedIn)
+    ? <LandingPage />
+    : <CountdownPage targetTime={launch.targetTime} clockOffset={launch.clockOffset} />}</StartupReady>;
 }
 function WebsiteEntry() {
   const launch = useLaunchState();
@@ -22,7 +25,7 @@ function PreviewEntry() {
   useEffect(() => {
     if (launch.resolved && !launch.websiteOpen && !launch.loggedIn) location.replace('/');
   }, [launch.resolved, launch.websiteOpen, launch.loggedIn]);
-  return launch.websiteOpen || launch.loggedIn ? <LandingPage /> : <CountdownPage targetTime={launch.targetTime} clockOffset={launch.clockOffset} />;
+  return <WebsiteContent launch={launch} preview />;
 }
 function LegacyEntry() {
   const launch = useLaunchState();
@@ -39,5 +42,5 @@ function LegacyEntry() {
   }, [launch.resolved, launch.loggedIn, launch.loginEnabled, launch.unavailable]);
   return <WebsiteContent launch={launch} />;
 }
-const Entry = /^\/app(?:\/|$)/.test(location.pathname) ? App : isWebsitePreview(location.pathname, access.websitePreviewPath) ? PreviewEntry : location.pathname === '/' && isAppEntry('/', location.hash, standalone) ? LegacyEntry : WebsiteEntry;
-createRoot(document.getElementById('root')!).render(<React.StrictMode><StartupBoundary><Suspense fallback={null}><StartupReady><Entry /></StartupReady></Suspense></StartupBoundary></React.StrictMode>);
+const Entry = import.meta.env.BASE_URL === '/test/' || /^\/app(?:\/|$)/.test(location.pathname) ? App : isWebsitePreview(location.pathname, access.websitePreviewPath) ? PreviewEntry : location.pathname === '/' && isAppEntry('/', location.hash, standalone) ? LegacyEntry : WebsiteEntry;
+createRoot(document.getElementById('root')!).render(<React.StrictMode><StartupBoundary><Suspense fallback={null}>{Entry === App ? <StartupReady><App /></StartupReady> : <Entry />}</Suspense></StartupBoundary></React.StrictMode>);

@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.dp
 
 internal fun musicGameScopeName(id: String): String = when {
     id == "Legacy" -> "过去的章节"
+    id == "Single" -> "单曲精选集 (Single)"
+    id == "Rizline" -> "Rizline 精选集"
     id.startsWith("Chapter ") -> "第 ${id.removePrefix("Chapter ")} 章"
     else -> id
 }

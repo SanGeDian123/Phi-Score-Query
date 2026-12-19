@@ -1,3 +1,4 @@
+import { storagePrefix } from './storage';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, imageRequest, request } from './api';
 import { makeSnapshot, type Snapshot, type Song } from './core';
@@ -98,8 +99,8 @@ export function PSQProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let stopped = false;
     (async () => {
-      metadata.current = await fetch('/data/song-metadata.json').then(r => r.json()).catch(() => ({}));
-      const cached = await readCache<any>('catalog') || await fetch('/data/catalog.json').then(r => r.json()).catch(() => null);
+      metadata.current = await fetch(import.meta.env.BASE_URL+'data/song-metadata.json').then(r => r.json()).catch(() => ({}));
+      const cached = await readCache<any>('catalog') || await fetch(import.meta.env.BASE_URL+'data/catalog.json').then(r => r.json()).catch(() => null);
       if (cached?.items?.length) { const resolved = cached.items.map((s: Song) => ({ ...metadata.current[s.id], ...s })); songsRef.current = resolved; catalogRef.current = cached.version || ''; if (!stopped) { setSongs(resolved); setCatalogVersion(cached.version || ''); } }
       await refreshCatalog();
       try { if (!stopped) await authenticated(); }
@@ -150,9 +151,12 @@ export function PSQProvider({ children }: { children: ReactNode }) {
     const rewind = rewindRef.current, epoch = imageEpoch.current;
     setGenerating(kind);
     try {
-      const style = preferences.imageStyle === 'classic' ? '' : '&template=' + preferences.imageStyle;
+      const selected = preferences.imageStyle;
+      const special = ['noise-domain','legacy-b30'].includes(selected);
+      const template = special && (rewind || kind !== 'B30') ? 'phi-plugin' : selected;
+      const style = template === 'classic' ? '' : '&template=' + template;
       const path = 'image/' + (kind === 'Best N' ? 'bestn' : kind === 'P30' ? 'p30' : 'bn') + '?format=png&width=1440' + style + (rewind ? '&time_rewind=true' : '');
-      const blob = await imageRequest(path, { ...(kind === 'Best N' ? { n } : kind === 'B30' ? { n: rewind ? 19 : preferences.imageStyle === 'phi-plugin' ? 33 : 27 } : {}), theme: preferences.dark ? 'black' : 'white', embedImages: false, appVersion: PRODUCT_VERSION });
+      const blob = await imageRequest(path, { ...(kind === 'Best N' ? { n } : kind === 'B30' ? { n: special || template === 'phi-plugin' ? (rewind ? 21 : 33) : (rewind ? 19 : 27) } : {}), theme: preferences.dark ? 'black' : 'white', embedImages: false, appVersion: PRODUCT_VERSION });
       if (account !== accountRef.current || epoch !== imageEpoch.current) return;
       if (rewind) setRewindImages(current => ({ ...current, [kind]: blob }));
       else { await writeCache('image-' + kind + ':' + account, blob); if (epoch !== imageEpoch.current || account !== accountRef.current) return; setImages(current => ({ ...current, [kind]: blob })); }
@@ -164,7 +168,7 @@ export function PSQProvider({ children }: { children: ReactNode }) {
     setTimeRewind(false); setRewindImages({}); snapshotRef.current = null;
     const previous = account; accountRef.current = null; setAccount(null); setSnapshot(null); setImages({}); setModeration(null); setCheckin(null);
     localWrite('last-account', null); if (previous) await clearAccountCache(previous);
-    if (previous) for (const name of ['custom:', 'calculator:', 'feedback-draft:', 'guess-game:', 'suggestions-read:']) { try { localStorage.removeItem('psq:' + name + previous); } catch {} }
+    if (previous) for (const name of ['bp:', 'bp:online:', 'custom:', 'calculator:', 'feedback-draft:', 'guess-game:', 'suggestions-read:']) { try { localStorage.removeItem(storagePrefix + name + previous); } catch {} }
   };
   return <Context.Provider value={{ account, checking, loginEnabled, authenticated, songs: visibleSongs, catalogVersion, snapshot: visibleSnapshot, offline, loading, refreshScores, preferences, setPreference, images: timeRewind ? rewindImages : images, setImages, generating, generateImage, toast, notify, checkin, setCheckin, announcements, setAnnouncements, moderation, setModeration, notificationCount, setNotificationCount, feedbackCount, setFeedbackCount, logout, timeRewind, setTimeRewind }}>{children}</Context.Provider>;
 }

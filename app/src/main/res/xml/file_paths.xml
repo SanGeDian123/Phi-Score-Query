@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="shared_b30" path="b30/" />
+    <files-path name="shared_time_rewind" path="time-rewind/" />
     <files-path name="shared_p30" path="p30/" />
     <files-path name="shared_custom_ranking" path="custom-ranking/" />
     <files-path name="shared_analysis" path="analysis-images/" />

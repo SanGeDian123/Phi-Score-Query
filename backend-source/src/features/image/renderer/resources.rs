@@ -184,6 +184,26 @@ pub(super) fn get_cover_metadata_map() -> &'static HashMap<String, String> {
     &get_illustration_index().cover_metadata
 }
 
+// Keep startup hits cheap. Never cache a miss while the sync task is fetching art.
+pub(super) fn song_cover_path(id: &str) -> Option<PathBuf> {
+    if let Some(path) = get_cover_metadata_map().get(id) {
+        return Some(PathBuf::from(path));
+    }
+    if id.is_empty() || id.contains(['/', '\\', ':', '\0']) {
+        return None;
+    }
+    let root = cover_loader::covers_dir();
+    for folder in ["illLow", "ill"] {
+        for ext in ["png", "jpg"] {
+            let path = root.join(folder).join(format!("{id}.{ext}"));
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 /// 获取 illBlur 背景文件列表（预索引，避免每次渲染 O(n) 扫描）。
 pub(super) fn get_blur_background_files() -> &'static [PathBuf] {
     get_illustration_index().blur_files.as_ref()

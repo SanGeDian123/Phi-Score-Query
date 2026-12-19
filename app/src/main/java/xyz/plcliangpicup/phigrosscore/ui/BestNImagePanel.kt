@@ -40,7 +40,6 @@ internal fun BestNImagePanel(
     val valid = n != null && n in 1..MAX_BEST_N_IMAGE_COUNT
     val generating = state.isGeneratingBestNImage
     val image = state.bestNImageFile?.takeIf(File::exists)
-    val context = LocalContext.current
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
@@ -88,16 +87,12 @@ internal fun BestNImagePanel(
                     }
                 }
             }
+            if (image != null || generating) {
+                RankingPoster(image, "best-n-${state.generatedBestNCount}-${state.generatedBestNStyle}",
+                    "Best ${if (generating) n else state.generatedBestNCount}", state.snapshot,
+                    generating, state.bestNImageGenerationElapsedSeconds, onZoom)
+            }
             if (image != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(image)
-                        .memoryCacheKey("best-n-${state.generatedBestNCount}-${state.generatedBestNStyle}-${image.lastModified()}-${image.length()}")
-                        .build(),
-                    contentDescription = "Best ${state.generatedBestNCount} 成绩图",
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(AppSurface)
-                        .clickable(onClick = onZoom),
-                )
                 Text("点击放大，支持双指缩放", color = AppTextMuted, fontSize = 11.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                 OutlinedButton(onClick = onActions, enabled = !generating, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Share, null, Modifier.size(18.dp))

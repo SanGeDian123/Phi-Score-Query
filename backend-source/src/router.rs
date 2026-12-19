@@ -109,6 +109,7 @@ pub fn build_app(
 
     let mut app = Router::<AppState>::new()
         .route("/health", get(health_check))
+        .merge(crate::features::afdian::router(&state, &config.api.prefix))
         .nest_service("/_ill/ill", ServeDir::new(ill_root.join("ill")).with_buf_chunk_size(128 * 1024))
         .nest_service("/_ill/illLow", ServeDir::new(ill_root.join("illLow")).with_buf_chunk_size(128 * 1024))
         .nest_service("/_ill/illBlur", ServeDir::new(ill_root.join("illBlur")).with_buf_chunk_size(128 * 1024))

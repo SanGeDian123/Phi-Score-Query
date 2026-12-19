@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS feedback (
  id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', reply TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
- read_revision INTEGER NOT NULL DEFAULT 0
+ read_revision INTEGER NOT NULL DEFAULT 0,
+ app_version TEXT, app_version_code INTEGER
 );
 CREATE INDEX IF NOT EXISTS feedback_owner_date ON feedback(owner, created_at DESC);
 CREATE TABLE IF NOT EXISTS feedback_images (
@@ -33,6 +34,24 @@ CREATE TABLE IF NOT EXISTS feedback_images (
  PRIMARY KEY(feedback_id, position)
 );
 "#;
+
+pub(crate) async fn init(pool: &sqlx::SqlitePool) -> Result<(), AppError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+    sqlx::raw_sql(SCHEMA).execute(&mut *tx).await.map_err(db)?;
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('feedback')")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+    for (name, ddl) in [
+        ("app_version", "ALTER TABLE feedback ADD COLUMN app_version TEXT"),
+        ("app_version_code", "ALTER TABLE feedback ADD COLUMN app_version_code INTEGER"),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            sqlx::query(ddl).execute(&mut *tx).await.map_err(db)?;
+        }
+    }
+    tx.commit().await.map_err(db)
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -83,6 +102,20 @@ pub struct Create {
     body: String,
     #[serde(default)]
     images: Vec<String>,
+    #[serde(rename = "appVersion")]
+    app_version: Option<String>,
+    #[serde(rename = "appVersionCode")]
+    app_version_code: Option<i64>,
+}
+
+fn normalize_app_version(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|version| {
+        !version.is_empty()
+            && version.len() <= 64
+            && version.bytes().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+')
+            })
+    })
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +161,10 @@ pub struct AdminFeedback {
     #[serde(flatten)]
     feedback: Feedback,
     submitter: FeedbackSubmitter,
+    #[serde(rename = "appVersion")]
+    app_version: Option<String>,
+    #[serde(rename = "appVersionCode")]
+    app_version_code: Option<i64>,
 }
 
 // Use the public RKS board's visibility rules and stable tie ordering. Keep the
@@ -167,6 +204,8 @@ fn admin_record(row: sqlx::sqlite::SqliteRow) -> AdminFeedback {
         leaderboard_rank: row.get("submitter_leaderboard_rank"),
     };
     AdminFeedback {
+        app_version: row.get("app_version"),
+        app_version_code: row.get("app_version_code"),
         feedback: record(row),
         submitter,
     }
@@ -242,8 +281,10 @@ async fn create(
         ));
     }
     let now = chrono::Utc::now().to_rfc3339();
+    let app_version = normalize_app_version(input.app_version.as_deref());
+    let app_version_code = input.app_version_code.filter(|v| (1..=i64::from(i32::MAX)).contains(v));
     sqlx::query(
-        "INSERT INTO feedback(id,owner,title,body,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO feedback(id,owner,title,body,created_at,updated_at,app_version,app_version_code) VALUES(?,?,?,?,?,?,?,?)",
     )
     .bind(&input.id)
     .bind(user)
@@ -251,6 +292,8 @@ async fn create(
     .bind(body)
     .bind(&now)
     .bind(&now)
+    .bind(app_version)
+    .bind(app_version_code)
     .execute(&mut *tx)
     .await
     .map_err(db)?;
@@ -458,6 +501,35 @@ mod tests {
         assert!(text(&"字".repeat(81), 80).is_err());
         assert_eq!(text(" 标题 ", 80).unwrap(), "标题");
     }
+    #[test]
+    fn feedback_version_accepts_release_names_and_preserves_missing() {
+        let input: Create = serde_json::from_value(serde_json::json!({
+            "id": "a", "title": "title", "body": "body",
+            "appVersion": "Pre-0.9.8.3_Test", "appVersionCode": 124
+        })).unwrap();
+        assert_eq!(normalize_app_version(input.app_version.as_deref()), Some("Pre-0.9.8.3_Test"));
+        assert_eq!(input.app_version_code, Some(124));
+        assert_eq!(normalize_app_version(None), None);
+        assert_eq!(normalize_app_version(Some("  ")), None);
+        assert_eq!(normalize_app_version(Some("1.0\\ntext")), None);
+        assert_eq!(normalize_app_version(Some(&"x".repeat(65))), None);
+    }
+
+    #[tokio::test]
+    async fn upgrades_old_feedback_without_inventing_versions() {
+        let p = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let old_schema = SCHEMA.replace(",\n app_version TEXT, app_version_code INTEGER", "");
+        sqlx::raw_sql(&old_schema).execute(&p).await.unwrap();
+        sqlx::query("INSERT INTO feedback(id,owner,title,body,created_at,updated_at) VALUES('a','alice','title','body','now','now')")
+            .execute(&p).await.unwrap();
+        init(&p).await.unwrap();
+        init(&p).await.unwrap();
+        let row = sqlx::query_as::<_, (Option<String>, Option<i64>)>(
+            "SELECT app_version,app_version_code FROM feedback WHERE id='a'",
+        ).fetch_one(&p).await.unwrap();
+        assert_eq!(row, (None, None));
+    }
+
     #[tokio::test]
     async fn schema_and_owner_isolation() {
         let p = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
