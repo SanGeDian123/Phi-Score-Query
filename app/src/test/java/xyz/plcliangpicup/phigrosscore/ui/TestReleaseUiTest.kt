@@ -40,7 +40,14 @@ class TestReleaseUiTest {
     @Test fun changelog() {
         rule.setContent { PhigrosScoreTheme(false) { ChangelogSheet {} } }
         rule.onNodeWithText("更新日志").assertExists()
-        rule.onNodeWithText("Pre-0.9.8.2", substring = true).assertDoesNotExist()
+        if (TestRelease.enabled) {
+            rule.onNodeWithText("Pre-0.9.8.2", substring = true).assertDoesNotExist()
+        } else {
+            rule.onNodeWithText("Pre-0.9.8.3-Fix").assertExists()
+            rule.onNodeWithText("优化了Ban&Pick功能的使用体验，并新增了观众观战模式；").assertExists()
+            rule.onNodeWithText("修复了部分已知问题；").assertExists()
+            rule.onAllNodesWithText("欢迎加入QQ交流群：1138504500，获取最新版本安装包。").onFirst().assertExists()
+        }
         capture("PSQ-Changelog", dialog = true)
     }
 

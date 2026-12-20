@@ -10,10 +10,6 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import xyz.plcliangpicup.phigrosscore.BuildConfig
 import xyz.plcliangpicup.phigrosscore.R
@@ -25,34 +21,30 @@ import java.util.Locale
 data class CheckinRenderResult(val file: File, val artworkMissing: Boolean = false)
 
 class CheckinImageRenderer(private val context: Context) {
-    private suspend fun loadArtwork(songId: String): Bitmap? = coroutineScope {
-        val originalUrl = "${BuildConfig.API_BASE_URL.trimEnd('/')}/_ill/ill/${Uri.encode(songId)}.png"
-        suspend fun fetch(url: String, key: String): Bitmap? = withTimeoutOrNull(5_000L) {
-            val request = ImageRequest.Builder(context).data(url)
+    private suspend fun loadArtwork(songId: String): Bitmap? {
+        // Use the same key as the song list: ArtworkPreviewDeadline checks the bundled
+        // WebP, existing disk entries and local originals before going online.
+        val base = "${BuildConfig.API_BASE_URL.trimEnd('/')}/_ill"
+        val name = "${Uri.encode(songId)}.png"
+        suspend fun fetch(folder: String, key: String, timeout: Long): Bitmap? = withTimeoutOrNull(timeout) {
+            val request = ImageRequest.Builder(context).data("$base/$folder/$name?preview=1")
                 .diskCacheKey(key).memoryCacheKey("checkin-software-$key")
-                .allowHardware(false).allowRgb565(false).size(1280, 720).build()
+                .allowHardware(false).allowRgb565(false).size(850, 479).build()
             ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }
-        val preview = async { fetch("$originalUrl?preview=1", "illustration-preview-v2-${artworkCacheId(songId)}") }
-        // Hedge a stalled preview, while retaining the original disk cache and old-server support.
-        val original = async { delay(250L); fetch(originalUrl, "illustration-full-${artworkCacheId(songId)}") }
-        try {
-            select<Bitmap?> {
-                preview.onAwait { it ?: original.await() }
-                original.onAwait { it ?: preview.await() }
-            }
-        } finally { preview.cancel(); original.cancel() }
+        return fetch("illLow", "illustration-low-v2-$songId", 9_500L)
+            ?: fetch("ill", "illustration-preview-v2-${artworkCacheId(songId)}", 4_000L)
     }
 
     suspend fun render(record: CheckinRecord): CheckinRenderResult = withContext(Dispatchers.IO) {
         val dir=File(context.cacheDir,"checkin").apply { mkdirs() }
         val key=java.security.MessageDigest.getInstance("SHA-256").digest(record.toString().toByteArray()).joinToString("") { "%02x".format(it) }
-        val completeFile=File(dir,"checkin-v9-$key.png")
+        val completeFile=File(dir,"checkin-v10-$key.png")
         if(completeFile.isFile && completeFile.length()>0) return@withContext CheckinRenderResult(completeFile)
         val artwork = record.chart?.let { loadArtwork(it.songId) }
         val missing = record.chart != null && artwork == null
         // A placeholder never becomes the final cached card; retry can still restore the artwork.
-        val file = if (missing) File(dir, "checkin-v9-$key-pending.png") else completeFile
+        val file = if (missing) File(dir, "checkin-v10-$key-pending.png") else completeFile
         val bitmap = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -64,7 +56,7 @@ class CheckinImageRenderer(private val context: Context) {
             canvas.drawBitmap(image, null, RectF(rect.centerX()-w/2,rect.centerY()-h/2,rect.centerX()+w/2,rect.centerY()+h/2), paint)
         }
         if (artwork != null) {
-            // Blur real pixels at full decoded resolution; never enlarge a pixelated thumbnail.
+            // Reuse the same decoded cover for the backdrop and the card.
             val softened = smoothArtworkBlur(artwork)
             cover(softened, RectF(0f,0f,1920f,1080f))
             softened.recycle()

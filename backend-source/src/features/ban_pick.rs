@@ -436,6 +436,8 @@ impl Progress {
 
 #[derive(Deserialize)]
 struct Create {
+    #[serde(rename = "allowSpectators", default = "default_spectators")]
+    allow_spectators: bool,
     #[serde(rename = "requestId")]
     request_id: String,
     #[serde(rename = "hostNickname")]
@@ -462,6 +464,8 @@ struct Action {
 #[derive(Deserialize)]
 struct Poll {
     #[serde(default)]
+    watch: bool,
+    #[serde(default)]
     full: bool,
 }
 struct Row {
@@ -485,6 +489,9 @@ struct Player {
 
 #[derive(Deserialize, Serialize)]
 struct RoomRoster {
+    // Persisted rooms created before spectators existed remain private.
+    #[serde(default)]
+    allow_spectators: bool,
     players: Vec<Player>,
 }
 
@@ -566,36 +573,55 @@ async fn read(pool: &SqlitePool, code: &str, full: bool) -> Result<Row, AppError
         .map_err(db)?
         .ok_or_else(|| AppError::NotFound("房间不存在".into()))
 }
+fn default_spectators() -> bool {
+    true
+}
+
 impl Row {
     fn view(&self, uid: &str) -> Result<Json<serde_json::Value>, AppError> {
+        self.view_for(uid, false)
+    }
+
+    fn view_for(&self, uid: &str, watch: bool) -> Result<Json<serde_json::Value>, AppError> {
         let p: Progress = unpack(&self.progress)?;
-        let (seat, names, host_role, phase) = match unpack::<StoredRoster>(&self.members)? {
-            StoredRoster::StaffRoom(roster) => {
-                let seat =
-                    player_seat(&roster.players, uid).or_else(|| (uid == self.host).then_some(0));
-                // Older clients only know staff roles. Send the player role only to the participating host.
-                let role = if uid == self.host && seat != Some(0) {
-                    Some("player")
-                } else if player_seat(&roster.players, &self.host).is_none() {
-                    Some("referee")
-                } else {
-                    None
-                };
-                let phase = p.phase(roster.players.len(), now(), self.starts, self.ends);
-                let names = roster
-                    .players
-                    .into_iter()
-                    .map(|p| p.nickname)
-                    .collect::<Vec<_>>();
-                (seat, names, role, phase)
+        let (seat, names, host_role, phase, allow_spectators) =
+            match unpack::<StoredRoster>(&self.members)? {
+                StoredRoster::StaffRoom(roster) => {
+                    let seat = player_seat(&roster.players, uid)
+                        .or_else(|| (uid == self.host).then_some(0));
+                    // Older clients only know staff roles. Send the player role only to the participating host.
+                    let role = if uid == self.host && seat != Some(0) {
+                        Some("player")
+                    } else if player_seat(&roster.players, &self.host).is_none() {
+                        Some("referee")
+                    } else {
+                        None
+                    };
+                    let phase = p.phase(roster.players.len(), now(), self.starts, self.ends);
+                    let names = roster
+                        .players
+                        .into_iter()
+                        .map(|p| p.nickname)
+                        .collect::<Vec<_>>();
+                    (seat, names, role, phase, roster.allow_spectators)
+                }
+                StoredRoster::Legacy(members) => {
+                    let seat = members.iter().position(|m| m == uid).map(|i| i + 1);
+                    let names = (1..=members.len()).map(|i| format!("选手 {i}")).collect();
+                    (seat, names, None, "archived", false)
+                }
+            };
+        let (seat, host_role) = if watch {
+            if !allow_spectators {
+                return Err(AppError::Forbidden("房主未开放观战".into()));
             }
-            StoredRoster::Legacy(members) => {
-                let seat = members.iter().position(|m| m == uid).map(|i| i + 1);
-                let names = (1..=members.len()).map(|i| format!("选手 {i}")).collect();
-                (seat, names, None, "archived")
-            }
+            (-1_i32, None)
+        } else {
+            (
+                seat.ok_or_else(|| AppError::Forbidden("请先加入房间".into()))? as i32,
+                host_role,
+            )
         };
-        let seat = seat.ok_or_else(|| AppError::Forbidden("请先加入房间".into()))?;
         let charts: Option<Vec<Chart>> = if self.charts.is_empty() {
             None
         } else {
@@ -603,7 +629,7 @@ impl Row {
         };
         Ok(Json(
             serde_json::json!({"code":self.code,"seat":seat,"members":names.len(),"playerNames":names,
-            "hostRole":host_role,"starts":self.starts,"ends":self.ends,"revision":self.revision,
+            "hostRole":host_role,"allowSpectators":allow_spectators,"spectator":watch,"starts":self.starts,"ends":self.ends,"revision":self.revision,
             "phase":phase,"rules":p.rules,"moves":p.moves,"confirmed":p.confirmed,"charts":charts}),
         ))
     }
@@ -673,7 +699,10 @@ async fn create(
             nickname: nickname(&name, 1)?,
         });
     }
-    let members = pack(&RoomRoster { players })?;
+    let members = pack(&RoomRoster {
+        players,
+        allow_spectators: req.allow_spectators,
+    })?;
     let progress = pack(&Progress {
         rules: req.rules,
         moves: vec![],
@@ -710,7 +739,9 @@ async fn status(
     Query(q): Query<Poll>,
 ) -> Reply {
     let uid = user(&b)?;
-    read(storage(&s)?, &code, q.full).await?.view(uid)
+    read(storage(&s)?, &code, q.full)
+        .await?
+        .view_for(uid, q.watch)
 }
 async fn join(
     State(s): State<AppState>,

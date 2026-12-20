@@ -17,14 +17,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        val releaseName = "Pre-0.9.8.3"
+        val releaseName = "Pre-0.9.8.3-Fix"
         val testing = releaseName.endsWith("_Test")
         applicationId = "xyz.plcliangpicup.phigrosscore" + if (testing) ".beta" else ""
         buildConfigField("boolean", "TEST_CHANNEL", testing.toString())
         manifestPlaceholders["appLabel"] = if (testing) "[Beta]Phi Score Query" else "@string/app_name"
         minSdk = 26
         targetSdk = 36
-        versionCode = 132
+        versionCode = 133
         versionName = releaseName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

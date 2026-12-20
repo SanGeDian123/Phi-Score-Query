@@ -29,7 +29,7 @@ class BanPickUiTest {
         var resumes = 0
         compose.setContent {
             PhigrosScoreTheme(false) {
-                BpLobby(online, room, "529610", {}, {}, { resumes++ }, {}, {}, { resumes++ }) { deletes++ }
+                BpLobby(online, room, "529610", {}, {}, { resumes++ }, {}, {}, { resumes++ }, {}) { deletes++ }
             }
         }
         for (entry in listOf("继续面对面 BP", "返回房间")) {
@@ -103,7 +103,7 @@ class BanPickUiTest {
         var result: List<BpChart>? = null
         compose.setContent {
             PhigrosScoreTheme(false) {
-                BpScene { BpSetup(pool, false, false, false) { _, charts, _, _, _, _, _ -> result = charts } }
+                BpScene { BpSetup(pool, false, false, false) { _, charts, _, _, _, _, _, _ -> result = charts } }
             }
         }
         compose.onNodeWithContentDescription("每人禁用数").performTextReplacement("0")
@@ -121,7 +121,7 @@ class BanPickUiTest {
         compose.setContent {
             PhigrosScoreTheme(false) {
                 BpScene {
-                    BpSetup(pool, true, false, false) { _, _, _, _, _, _, names -> result = names }
+                    BpSetup(pool, true, false, false) { _, _, _, _, _, _, names, _ -> result = names }
                 }
             }
         }
@@ -243,8 +243,8 @@ class BanPickUiTest {
                 BpScene {
                     FeatureScaffold("Ban & Pick", onBack = {}) {
                         when (step) {
-                            "Lobby", "Online" -> BpLobby(step == "Online", playing, "529610", {}, {}, {}, {}, {}, {}, {})
-                            "Setup" -> BpSetup(catalog.bpCatalog(), false, false, false) { _, _, _, _, _, _, _ -> }
+                            "Lobby", "Online" -> BpLobby(step == "Online", playing, "529610", {}, {}, {}, {}, {}, {}, {}, {})
+                            "Setup" -> BpSetup(catalog.bpCatalog(), false, false, false) { _, _, _, _, _, _, _, _ -> }
                             "Ban" -> BpBoard(room.localMove(1, slots[0]), false, info) { _, _ -> }
                             "Board" -> BpBoard(playing, false, info) { _, _ -> }
                             "Summary" -> BpBoard(done, false, info) { _, _ -> }
@@ -329,7 +329,7 @@ class BanPickUiTest {
                     FeatureScaffold("Ban & Pick", onBack = {}) {
                         key(stage) {
                             when (stage) {
-                                "Create" -> BpSetup(all, true, false, false) { _, _, _, _, _, _, _ -> }
+                                "Create" -> BpSetup(all, true, false, false) { _, _, _, _, _, _, _, _ -> }
                                 "Join" -> BpJoin(false) { _, _, _ -> }
                                 "Waiting" -> BpBoard(online(initial,true).copy(phase="waiting",members=1),false,info) { _, _ -> }
                                 "Referee" -> BpBoard(online(boards[3],true),false,info) { _, _ -> }

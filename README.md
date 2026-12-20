@@ -2,9 +2,15 @@
 
 本项目为非官方玩家项目，与南京鸽游网络有限公司及《Phigros》官方不存在授权、合作或运营关系。
 
-Phi Score Query 是一个面向 Android 8.0 及以上系统的非官方 Phigros 成绩查询客户端。当前正式版为 **Pre-0.9.8.3（versionCode 132）**。
+Phi Score Query 是一个面向 Android 8.0 及以上系统的非官方 Phigros 成绩查询客户端。当前正式版为 **Pre-0.9.8.3-Fix（versionCode 133）**。
 
-项目提供 Android 客户端、可自托管的 PSQ 官网和 PWA，以及 Next-Phi-Backend 修改版对应源码。Android 安装包见 [GitHub Release](https://github.com/SanGeDian123/Phi-Score-Query/releases/tag/Pre-0.9.8.3)。PWA 源码版本为 **Pre-0.9.8.3-web.1**。[官网](https://phiscorequery.top/#download)和应用内更新支持分别发布。
+项目提供 Android 客户端、可自托管的 PSQ 官网和 PWA，以及 Next-Phi-Backend 修改版对应源码。Android 安装包见 [GitHub Release](https://github.com/SanGeDian123/Phi-Score-Query/releases/tag/Pre-0.9.8.3-Fix)。PWA 源码版本为 **Pre-0.9.8.3-web.1**。[官网](https://phiscorequery.top/#download)和应用内更新支持分别发布。
+
+## Pre-0.9.8.3-Fix 更新
+
+- Android 的 Ban & Pick 分开展示禁用和选择的谱面。房主可在建房时关闭观战，默认允许观战。
+- 观众可以输入房间号，或复制房主分享的口令后打开 PSQ。观众不占选手席位，不能操作选曲。
+- 自托管用户需同步更新后端以支持观战。
 
 ## Pre-0.9.8.3 更新
 

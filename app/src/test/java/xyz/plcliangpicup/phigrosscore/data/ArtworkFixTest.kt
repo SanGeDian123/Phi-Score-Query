@@ -26,6 +26,35 @@ import coil.memory.MemoryCache
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ArtworkFixTest {
     private val context:Context get()=ApplicationProvider.getApplicationContext()
+    @Test fun checkinRendersBundledCoverOfflineAndCachesTheCompleteCard() = runBlocking {
+        val original = context.imageLoader
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val offline = original.newBuilder().okHttpClient(okhttp3.OkHttpClient.Builder().addInterceptor {
+            requests.incrementAndGet()
+            throw java.io.IOException("offline")
+        }.build()).build()
+        coil.Coil.setImageLoader(offline)
+        try {
+            val record = CheckinRecord("2026-12-19", 25, 90, 0,
+                CheckinChart("NeverSayGoodbye.黒魔", "Never Say Goodbye", "AT", 970000, 97.0))
+            val renderer = CheckinImageRenderer(context)
+            val job = async(kotlinx.coroutines.Dispatchers.IO) { renderer.render(record) }
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            while (!job.isCompleted) { main.idle(); delay(10) }
+            val card = job.await()
+            assertEquals(0, requests.get())
+            assertFalse(card.artworkMissing)
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(card.file.path, bounds)
+            assertEquals(1920, bounds.outWidth)
+            assertEquals(1080, bounds.outHeight)
+            assertEquals(card, renderer.render(record))
+        } finally {
+            coil.Coil.setImageLoader(original)
+            offline.shutdown()
+        }
+    }
+
     private fun image():ByteArray {
         val bitmap=Bitmap.createBitmap(960,540,Bitmap.Config.ARGB_8888)
         for(y in 0 until bitmap.height)for(x in 0 until bitmap.width)bitmap.setPixel(x,y,Color.rgb(x%255,y%255,80))

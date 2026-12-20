@@ -306,6 +306,13 @@ internal fun MoreFeaturesPage(
             selected = MoreFeature.SUGGESTION
         }
     }
+    val watchCode = LocalBpWatchCode.current
+    LaunchedEffect(watchCode) {
+        if (watchCode != null) {
+            snapshotFlow { musicSelected && (musicUi?.value?.game != null || musicUi?.value?.busy == true) }.first { !it }
+            selected = MoreFeature.BAN_PICK
+        }
+    }
     LaunchedEffect(state.unknownTrackIds) {
         val selectedId = achievementSelectedEntry?.song?.id
         if (selectedId != null && state.unknownTrackIds.any { it.equals(selectedId, ignoreCase = true) }) {

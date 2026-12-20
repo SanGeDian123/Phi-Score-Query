@@ -253,6 +253,38 @@ class PushAdviceTest {
         assertTrue(milestone.exactRks < pushTargetLine(advice.target))
     }
 
+    @Test fun explorationRequiresReachableIndependentGainsAndLocalEvidence() = runTest {
+        val records = (1..3).map { record("ap-$it", 15.575, 0) } +
+            (1..24).map { record("in-$it", 16.2, 48) }
+        val save = PushSave(records)
+        val target = pushDisplayRks(save.exactRks) + 1
+        val charts = listOf(
+            PushChart(pushKey("near", "IN"), "Near", 16.3, 1000),
+            PushChart(pushKey("locked", "IN"), "Locked", 16.3, 1000, unlocked = false),
+            PushChart(pushKey("hard", "IN"), "Hard", 15.9, 1000),
+            PushChart(pushKey("missing", "AT"), "Missing", 16.2, 1000),
+        ) + (2..4).map { PushChart(pushKey("at-$it", "AT"), "AT", 17.0 + it / 10.0, 1000) }
+        val f = fixture(records, charts)
+        val result = planPushAdvice(f.snapshot, f.catalog, target)
+        val step = result.explore.single()
+        assertEquals("near", step.chart.key.songId)
+        assertNull(step.current)
+        assertFalse(step.target.ap)
+        assertTrue(save.project(listOf(step.change)) >= pushTargetLine(target))
+        assertTrue(planPushAdvice(f.snapshot, f.catalog, target, excluded = setOf(step.chart.key)).explore.isEmpty())
+    }
+
+    @Test fun unknownAtNeedsBothSameSongInAndEnoughSimilarAtRecords() = runTest {
+        val records = (1..3).map { record("ap-$it", 15.575, 0) } +
+            (1..24).map { record("at-$it", 16.2, 48, "AT") } + record("cleared", 14.5, 25)
+        val save = PushSave(records)
+        val charts = listOf("cleared", "unknown", "known").map {
+            PushChart(pushKey(it, "AT"), it, 16.3, 1000, unlocked = if (it == "known") true else null)
+        }
+        val result = explorePushCharts(save, charts, save.exactRks + .004, emptySet(), PushEvidence(), emptySet())
+        assertEquals(listOf("cleared", "known"), result.map { it.chart.name })
+    }
+
     private data class Fixture(val snapshot: B30Snapshot, val catalog: List<PushChart>)
 
     private fun fixture(records: List<ScoreSnapshotEntry>, extras: List<PushChart> = emptyList()): Fixture =

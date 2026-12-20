@@ -231,7 +231,7 @@ internal fun PushAdviceScreen(
                 else -> {
                     result.recommended?.let { plan ->
                         PushPlanCard("推荐方案", plan, onOpenChart) { excluded = excluded + it }
-                    } ?: PushStatus("本次未找到可行组合")
+                    } ?: if (result.explore.isEmpty()) PushStatus("本次未找到可行组合") else Unit
                     result.milestone?.let { PushPlanCard("阶段目标", it, onOpenChart) { key -> excluded = excluded + key } }
                     result.alternative?.let { plan ->
                         val best = requireNotNull(result.recommended)
@@ -248,6 +248,10 @@ internal fun PushAdviceScreen(
                             Text(if (showApStretch) "收起 AP 冲刺参考" else "AP 冲刺参考")
                         }
                         if (showApStretch) PushPlanCard("仅供冲刺参考", plan, onOpenChart)
+                    }
+                    if (result.explore.isNotEmpty()) {
+                        Text("探新谱 · 任选一张", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        PushSteps(result.explore, onOpenChart) { excluded = excluded + it }
                     }
                 }
             }
@@ -273,16 +277,21 @@ private fun PushPlanCard(
             Text("联合模拟 RKS ${formatPushNumber(pushDisplayRks(plan.exactRks))}",
                 color = AppAccent, style = MaterialTheme.typography.titleSmall)
         }
-        Surface(shape = MaterialTheme.shapes.medium, color = AppSurface) {
-            Column(Modifier.fillMaxWidth()) {
-                plan.steps.forEachIndexed { index, step ->
-                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant)
-                    PushStepRow(step, onOpenChart, onReplaceChart)
-                }
+        PushSteps(plan.steps, onOpenChart, onReplaceChart)
+        if (plan.steps.any { it.limitedReference }) PushStatus("同档参考较少")
+    }
+}
+
+@Composable
+private fun PushSteps(steps: List<PushStep>, onOpenChart: ((PushChartKey) -> Unit)?, onReplaceChart: ((PushChartKey) -> Unit)?) {
+    Surface(shape = MaterialTheme.shapes.medium, color = AppSurface) {
+        Column(Modifier.fillMaxWidth()) {
+            steps.forEachIndexed { index, step ->
+                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant)
+                PushStepRow(step, onOpenChart, onReplaceChart)
             }
         }
-        if (plan.steps.any { it.limitedReference }) PushStatus("同档参考较少")
     }
 }
 
@@ -330,7 +339,7 @@ private fun PushStepRow(
             }
             if (onReplaceChart != null) TextButton(onClick = { onReplaceChart(key) }) { Text("换一张") }
         }
-        Text(step.reason, color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
+        if (step.reason.isNotBlank()) Text(step.reason, color = AppTextMuted, style = MaterialTheme.typography.bodySmall)
     }
 }
 

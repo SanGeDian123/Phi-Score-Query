@@ -626,3 +626,68 @@ async fn simultaneous_bans_reject_only_the_collision_and_allow_reselection() {
     );
     assert_ne!(a.0.is_success(), b.0.is_success());
 }
+
+#[tokio::test]
+async fn spectators_only_read_public_rooms_and_never_take_seats() {
+    let (app, _) = test_room_app().await;
+    for allowed in [false, true] {
+        let mut payload = json!({"requestId":uuid::Uuid::new_v4().to_string(),"rules":rules(),"starts":now()-1,"ends":now()+3600000,"password":"player-only"});
+        if !allowed {
+            payload["allowSpectators"] = json!(false);
+        }
+        let (_, room) = call(&app, Some("host"), "POST", "/bp/rooms", payload).await;
+        assert_eq!(room["allowSpectators"], allowed, "{room}");
+        let path = format!("/bp/rooms/{}", room["code"].as_str().unwrap());
+        let watch = format!("{path}?watch=true&full=true");
+        let (status, view) = call(&app, Some("viewer"), "GET", &watch, json!({})).await;
+        if !allowed {
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["seat"], -1);
+        assert_eq!(view["spectator"], true);
+        assert_eq!(view["members"], 0);
+        assert!(view["charts"].is_array());
+        assert!(view["hostRole"].is_null());
+        assert_eq!(
+            call(&app, Some("viewer"), "GET", &path, json!({})).await.0,
+            StatusCode::FORBIDDEN
+        );
+        for kind in ["ban", "pick", "confirm"] {
+            assert_eq!(
+                call(
+                    &app,
+                    Some("viewer"),
+                    "POST",
+                    &format!("{path}/action"),
+                    json!({"kind":kind,"revision":0,"slot":0})
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+        }
+        let (_, joined) = call(
+            &app,
+            Some("red"),
+            "POST",
+            &format!("{path}/join"),
+            json!({"password":"player-only","nickname":"红队"}),
+        )
+        .await;
+        assert_eq!(joined["seat"], 1);
+        let (_, poll) = call(
+            &app,
+            Some("viewer"),
+            "GET",
+            &format!("{path}?watch=true"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(poll["members"], 1);
+        assert_eq!(poll["playerNames"], json!(["红队"]));
+        assert_eq!(poll["revision"], joined["revision"]);
+        assert!(poll["charts"].is_null());
+    }
+}

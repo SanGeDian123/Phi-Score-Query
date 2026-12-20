@@ -21,7 +21,7 @@ internal fun pushDisplayRks(rks: Double): Int =
     BigDecimal.valueOf(rks).movePointRight(2).setScale(0, RoundingMode.HALF_UP).toInt()
 
 // Save records and constants are f32 on the normal B30 backend.
-private fun normalChartRks(constant: Double, accuracy: Double) =
+internal fun normalChartRks(constant: Double, accuracy: Double) =
     calculateChartRankingScore(accuracy.toFloat().toDouble(), constant.toFloat().toDouble())
 
 internal data class PushChange(val key: PushChartKey, val rks: Double, val ap: Boolean)

@@ -361,6 +361,11 @@ private const val EXPERIENCE_SURVEY_URL = "https://wj.qq.com/s2/27522729/6kti/"
 private val changelogEntries = if (TestRelease.enabled) {
     listOf(ChangelogEntry(BuildConfig.VERSION_NAME, "测试版本", TestRelease.changes))
 } else listOf(
+    ChangelogEntry("Pre-0.9.8.3-Fix", "", listOf(
+        "优化了Ban&Pick功能的使用体验，并新增了观众观战模式；",
+        "修复了部分已知问题；",
+        "欢迎加入QQ交流群：1138504500，获取最新版本安装包。",
+    )),
     ChangelogEntry("Pre-0.9.8.3", "", TestRelease.changes),
     ChangelogEntry(
         "Pre-0.9.8.2", "",
@@ -783,7 +788,15 @@ private val changelogEntries = if (TestRelease.enabled) {
 @Composable
 fun PhigrosScoreApp(viewModel: AppViewModel) {
     val state by viewModel.state.collectAsState()
-    ChartTagScope(viewModel.repository, state) { PhigrosScoreAppContent(viewModel) }
+    val invitation by viewModel.pendingBpWatch.collectAsState()
+    val canWatch = state.isLoggedIn && !state.isOffline && !state.timeRewindMode &&
+        state.timeRewindStartedAt == null && !state.timeRewindConfirmation && state.moderationStatus?.accountSuspended != true
+    LaunchedEffect(invitation, canWatch) {
+        if (invitation != null && canWatch) viewModel.selectPage(AppPage.MORE)
+    }
+    CompositionLocalProvider(LocalBpWatchCode provides invitation.takeIf { canWatch && state.page == AppPage.MORE }) {
+        ChartTagScope(viewModel.repository, state) { PhigrosScoreAppContent(viewModel) }
+    }
 }
 
 @Composable

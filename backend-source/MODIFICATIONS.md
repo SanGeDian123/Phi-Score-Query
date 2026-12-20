@@ -168,3 +168,7 @@ Add authenticated daily checkin, Shanghai date boundaries, atomic unique reward 
 ## 2026-11-24 Phi-Plugin 服务端渲染
 
 - BP30 与 Best N 按评级共享 SVG 图标定义。Phi-Plugin 的卡片阴影和光晕在盒式模糊时只处理透明度，沿用原有各次卷积半径、边缘补零、取整和着色。
+
+## 2026-12-20
+
+- Ban & Pick 支持房主开启或关闭只读观战。观众不占选手席位，不能提交操作。

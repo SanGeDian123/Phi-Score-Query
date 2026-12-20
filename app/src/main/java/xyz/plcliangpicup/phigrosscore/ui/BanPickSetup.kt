@@ -35,7 +35,8 @@ internal fun bpDate(epoch: Long): String = Instant.ofEpochMilli(epoch).atZone(Zo
 
 @Composable
 internal fun BpSetup(catalog: List<BpChart>, online: Boolean, busy: Boolean, replaceLocal: Boolean,
-    start: (BpRules, List<BpChart>, Long, Long, String, String, List<String>) -> Unit) {
+    start: (BpRules, List<BpChart>, Long, Long, String, String, List<String>, Boolean) -> Unit) {
+    var allowSpectators by rememberSaveable { mutableStateOf(true) }
     var participate by rememberSaveable { mutableStateOf(false) }
     var hostName by rememberSaveable { mutableStateOf("") }
     var songList by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
@@ -74,7 +75,7 @@ internal fun BpSetup(catalog: List<BpChart>, online: Boolean, busy: Boolean, rep
         tiers(levels), lower.toDoubleOrNull() ?: Double.NaN, upper.toDoubleOrNull() ?: Double.NaN, from, until,
         if(sample) sampleCount.toIntOrNull() ?: -1 else null, if(draw) drawCount.toIntOrNull() ?: -1 else 0, if (scope == null) tiers(levels) else emptyList(), scope, songIds)
     val versions = remember(catalog) { sortSongVersions(catalog.mapNotNull { it.version }, false) }
-    val requestId = rememberSaveable(rules, starts, ends, password, participate, hostName) { java.util.UUID.randomUUID().toString() }
+    val requestId = rememberSaveable(rules, starts, ends, password, participate, hostName, allowSpectators) { java.util.UUID.randomUUID().toString() }
     val pool = remember(catalog, levels, lower, upper, from, until, scope, songIds) { rules.candidates(catalog) }
     val bpSize = remember(pool) { pool.count { !it.drawOnly } }
     val songCount = remember(pool) { pool.filterNot { it.drawOnly }.distinctBy { it.id }.size }
@@ -123,6 +124,7 @@ internal fun BpSetup(catalog: List<BpChart>, online: Boolean, busy: Boolean, rep
                     FilterChip(!participate, { participate = false }, { Text("裁判") })
                     FilterChip(participate, { participate = true }, { Text("选手") })
                 }
+                BpSwitch("允许观战", allowSpectators) { allowSpectators = it }
                 if (participate) BpNicknameField(hostName, "参赛昵称", "留空使用选手 1") { hostName = it }
             }
             BpStepper(if (participate) "选手人数（含你）" else "选手人数", players, 2..8) { players = it }
@@ -192,7 +194,7 @@ internal fun BpSetup(catalog: List<BpChart>, online: Boolean, busy: Boolean, rep
                         style = MaterialTheme.typography.labelMedium, color = if (problem == null) BpCyan else BpRed,
                     )
                     BpPrimary(if (online) "创建房间" else "开始面对面 BP", enabled = !busy && problem == null) {
-                        if (!online && replaceLocal) replace = true else start(rules, pool, starts, ends, password, requestId, names)
+                        if (!online && replaceLocal) replace = true else start(rules, pool, starts, ends, password, requestId, names, allowSpectators)
                     }
                 }
             }
@@ -200,7 +202,7 @@ internal fun BpSetup(catalog: List<BpChart>, online: Boolean, busy: Boolean, rep
     }
     if (replace) BpDialog("替换本机对局？", onDismiss = { replace = false }) {
         Text("开始新对局会覆盖上次未完成的禁选记录。")
-        BpPrimary("开始新对局") { replace = false; start(rules, pool, starts, ends, password, requestId, names) }
+        BpPrimary("开始新对局") { replace = false; start(rules, pool, starts, ends, password, requestId, names, allowSpectators) }
         TextButton(onClick = { replace = false }) { Text("取消") }
     }
 }

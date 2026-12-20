@@ -1,6 +1,7 @@
 package xyz.plcliangpicup.phigrosscore
 
 import android.content.Intent
+import xyz.plcliangpicup.phigrosscore.data.BpClipboard
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -47,6 +48,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private var checkInvitation = false
+
+    override fun onResume() {
+        super.onResume()
+        checkInvitation = true
+        if (hasWindowFocus()) readBpInvitation()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && checkInvitation) readBpInvitation()
+    }
+
+    // Android only grants clipboard access to the focused app. Look at plain text
+    // once per foreground visit; never resolve content URIs or store arbitrary text.
+    private fun readBpInvitation() {
+        checkInvitation = false
+        BpClipboard.consume(this)?.let { appViewModel.pendingBpWatch.value = it }
     }
 
     override fun onStart() {

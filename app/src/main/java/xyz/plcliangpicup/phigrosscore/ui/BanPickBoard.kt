@@ -16,6 +16,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,8 +39,8 @@ import xyz.plcliangpicup.phigrosscore.data.*
 import java.util.Locale
 
 private fun phaseTitle(phase: String) = when (phase) {
-    "ban" -> "禁用谱面"
-    "pick" -> "选择谱面"
+    "ban" -> "禁用阶段"
+    "pick" -> "选曲阶段"
     "confirm" -> "确认结果"
     "done" -> "禁选完成"
     "expired" -> "房间已截止"
@@ -112,11 +115,11 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
                     BpSeats(room, if (active.isEmpty()) 0 else actor, local && active.isNotEmpty()) { chosenSeat = it }
                 }
             }
-            if (phase != "done" && !(selecting && room.isReferee)) item {
+            if (phase != "done" && !(selecting && room.readOnly)) item {
                 BpPanel {
                     if (!selecting) Text("对局进度", style = MaterialTheme.typography.titleLarge)
                     when {
-                        room.isReferee && phase == "confirm" ->
+                        room.readOnly && phase == "confirm" ->
                             Text("选手已确认 ${room.confirmed.size}/${room.rules.players}", color = BpMuted)
                         selecting -> {
                             val remaining = room.quota - room.moves.count { it.kind == phase && it.seat == actor }
@@ -155,13 +158,10 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
             if (summarized) {
                 item("summary") { BpRecords("选曲总结", picks + drawn, pool, room, catalog) }
             }
-            if (selecting && room.moves.isNotEmpty()) {
-                item("history") { BpRecords("禁选记录", room.moves.asReversed(), pool, room, catalog, history = true) }
-            }
-            if (!selecting && bans.isNotEmpty()) {
+            if (bans.isNotEmpty() || selecting && room.rules.bans > 0) {
                 item("bans") { BpRecords("禁用谱面", bans, pool, room, catalog, room.rules.bans * room.rules.players) }
             }
-            if (!selecting && !summarized && picks.isNotEmpty()) {
+            if (!summarized && (picks.isNotEmpty() || selecting && room.rules.picks > 0)) {
                 item("picks") { BpRecords("选择谱面", picks, pool, room, catalog, room.rules.picks * room.rules.players) }
             }
         }
@@ -184,6 +184,7 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
             if (!local) {
                 Text("${bpDate(room.starts)} 至 ${bpDate(room.ends)}")
                 if (room.isHost) Text(room.hostRole?.label ?: "房主")
+                Text(if (room.allowSpectators) "允许观战" else "未开放观战")
             }
             Text("${rules.players} 人 · 每人 ${rules.bans} 禁 / ${rules.picks} 选")
             Text("${if (rules.pickFirst) "先选后禁" else "先禁后选"} · ${if (rules.confirm) "全员确认" else "自动结算"}")
@@ -205,6 +206,27 @@ internal fun BpBoard(room: BpRoom, busy: Boolean, catalog: Map<String, SongInfo>
                     if (scope.minVersion != null || scope.maxVersion != null) Text("版本 ${scope.minVersion ?: "不限"} 至 ${scope.maxVersion ?: "不限"}")
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun BpWatchStatus(room: BpRoom) {
+    if (room.spectator) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.Visibility, null, tint = BpGreen, modifier = Modifier.size(18.dp))
+            Text("观战中", color = BpGreen, style = MaterialTheme.typography.labelLarge)
+        }
+    } else if (room.isHost && room.allowSpectators) {
+        val context = LocalContext.current
+        var copied by remember(room.code) { mutableStateOf(false) }
+        LaunchedEffect(copied) { if (copied) { delay(1800); copied = false } }
+        TextButton(onClick = {
+            copied = BpClipboard.share(context, room.code)
+        }) {
+            Icon(Icons.Default.Share, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (copied) "已复制" else "复制观战口令")
         }
     }
 }
@@ -369,24 +391,25 @@ private fun BpWaiting(room: BpRoom) {
 @Composable
 private fun BpRecords(
     title: String, moves: List<BpMove>, pool: List<BpChart>, room: BpRoom,
-    catalog: Map<String, SongInfo>, quota: Int? = null, history: Boolean = false,
+    catalog: Map<String, SongInfo>, quota: Int? = null,
 ) {
     var expanded by rememberSaveable(title) { mutableStateOf(false) }
     val record: @Composable (BpMove) -> Unit = { move ->
         pool.getOrNull(move.slot)?.let { chart ->
             BpSelectionCard(
                 chart, if (move.kind == "random") "随机抽曲" else room.playerName(move.seat),
-                if (history) phaseTitle(move.kind) else catalog[chart.id]?.chapter.orEmpty(),
+                catalog[chart.id]?.chapter.orEmpty(),
             )
         }
     }
     BpPanel {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                color = when (title) { "禁用谱面" -> BpRed; "选择谱面" -> BpCyan; else -> BpText })
             Text(if (quota == null) "${moves.size} 张" else "${moves.size}/$quota", color = BpMuted,
                 style = MaterialTheme.typography.labelMedium)
         }
-        (if (history) moves.take(3) else moves.takeLast(4)).forEach { move ->
+        moves.takeLast(4).forEach { move ->
             key(move.slot) {
                 var visible by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) { visible = true }
@@ -395,7 +418,7 @@ private fun BpRecords(
                 }
             }
         }
-        if (moves.size > (if (history) 3 else 4)) TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+        if (moves.size > 4) TextButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
             Text("查看全部 ${moves.size} 张")
         }
     }

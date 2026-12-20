@@ -3,6 +3,11 @@ package xyz.plcliangpicup.phigrosscore.data
 import kotlinx.serialization.Serializable
 import kotlin.random.Random
 
+private val bpWatchPattern = Regex("""【PSQ·BP观战】房间号 ([0-9]{6})""")
+
+internal fun bpWatchPhrase(code: String) = "【PSQ·BP观战】房间号 $code"
+internal fun bpWatchCode(text: String) = bpWatchPattern.matchEntire(text.trim())?.groupValues?.get(1)
+
 internal val bpLevels = listOf("EZ", "HD", "IN", "AT")
 internal const val BP_NICKNAME_LIMIT = 24
 
@@ -124,12 +129,14 @@ internal data class BpRoom(
     val starts: Long = 0, val ends: Long = 0, val seat: Int = 1, val phase: String,
     val revision: Long = 0, val moves: List<BpMove> = emptyList(), val confirmed: List<Int> = emptyList(),
     val playerNames: List<String> = emptyList(), val hostRole: BpStaffRole? = null,
+    val allowSpectators: Boolean = false, val spectator: Boolean = false,
 ) {
-    val isReferee get() = code.isNotEmpty() && seat == 0
-    val isHost get() = isReferee || (code.isNotEmpty() && hostRole == BpStaffRole.PLAYER && seat == 1)
+    val readOnly get() = spectator || isReferee
+    val isReferee get() = !spectator && code.isNotEmpty() && seat == 0
+    val isHost get() = isReferee || (!spectator && code.isNotEmpty() && hostRole == BpStaffRole.PLAYER && seat == 1)
     fun playerName(seat: Int): String = playerNames.getOrNull(seat - 1)?.takeIf(String::isNotBlank) ?: "选手 $seat"
     val quota get() = if (phase == "ban") rules.bans else rules.picks
-    fun canAct(player: Int): Boolean = player in 1..members && when (phase) {
+    fun canAct(player: Int): Boolean = !spectator && player in 1..members && when (phase) {
         "confirm" -> player !in confirmed
         "ban","pick" -> moves.count { it.seat == player && it.kind == phase } < quota
         else -> false

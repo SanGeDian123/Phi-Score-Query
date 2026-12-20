@@ -33,6 +33,7 @@ internal data class PushAdvice(
     val alternative: PushPlan? = null,
     val milestone: PushPlan? = null,
     val apStretch: PushPlan? = null,
+    val explore: List<PushStep> = emptyList(),
     val apReferenceKeys: List<PushChartKey> = emptyList(),
 ) {
     val reached get() = !insufficientSave && currentRks >= pushTargetLine(target)
@@ -127,6 +128,8 @@ internal suspend fun planPushAdvice(
         alternative = alternative,
         milestone = milestone,
         apStretch = apStretch,
+        explore = explorePushCharts(save, catalogByKey.values, targetLine,
+            snapshot.updatedScores.filter { it.accuracyChanged }.map { it.pushKey() }.toSet(), evidence, excluded),
         apReferenceKeys = apReferenceKeys,
     )
 }

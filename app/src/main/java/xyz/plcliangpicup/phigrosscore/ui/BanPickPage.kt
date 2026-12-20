@@ -35,8 +35,9 @@ import kotlinx.serialization.json.*
 import xyz.plcliangpicup.phigrosscore.data.*
 
 internal val bpJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
-private enum class BpPage { HOME, ONLINE, LOCAL_SETUP, CREATE, JOIN, LOCAL_ROOM, ONLINE_ROOM }
+private enum class BpPage { HOME, ONLINE, LOCAL_SETUP, CREATE, JOIN, WATCH, LOCAL_ROOM, ONLINE_ROOM }
 
+internal val LocalBpWatchCode = compositionLocalOf<String?> { null }
 internal typealias BpSongSearch = suspend (String) -> List<SongInfo>
 internal val LocalBpSongSearch = compositionLocalOf<BpSongSearch?> { null }
 
@@ -61,7 +62,9 @@ internal fun rememberBpAliasIds(query: String): Set<String> {
 
 @Composable
 internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
-    val repo = viewModel<AppViewModel>().repository
+    val vm = viewModel<AppViewModel>()
+    val repo = vm.repository
+    val invitation = LocalBpWatchCode.current
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("ban-pick", Context.MODE_PRIVATE) }
     var page by rememberSaveable { mutableStateOf(BpPage.HOME) }
@@ -70,6 +73,9 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
     var online by remember(owner) { mutableStateOf<BpRoom?>(null) }
     val lastCode = "last-code-$owner"
     var code by rememberSaveable(owner) { mutableStateOf(prefs.getString(lastCode, "").orEmpty()) }
+    var watching by rememberSaveable(owner) { mutableStateOf<String?>(null) }
+    var watchSession by remember { mutableIntStateOf(0) }
+    val roomCode = watching ?: code
     var error by remember { mutableStateOf<String?>(null) }
     var connectionError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -79,12 +85,24 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
     val songInfo = remember(state.constantTableEntries) {
         state.constantTableEntries.associate { it.song.id to it.song }
     }
-    fun navigate(next: BpPage) { error = null; connectionError = null; page = next }
+    fun navigate(next: BpPage) {
+        if (next != BpPage.ONLINE_ROOM) watching = null
+        error = null; connectionError = null; page = next
+    }
+    fun watch(value: String) {
+        watchSession++
+        online = null
+        watching = value
+        navigate(BpPage.ONLINE_ROOM)
+    }
+    LaunchedEffect(invitation, busy) {
+        if (invitation != null && !busy && vm.pendingBpWatch.compareAndSet(invitation, null)) watch(invitation)
+    }
     fun back() {
         if (busy) return
         when (page) {
             BpPage.HOME -> onExit()
-            BpPage.JOIN, BpPage.CREATE, BpPage.ONLINE_ROOM -> navigate(BpPage.ONLINE)
+            BpPage.WATCH, BpPage.JOIN, BpPage.CREATE, BpPage.ONLINE_ROOM -> navigate(BpPage.ONLINE)
             else -> navigate(BpPage.HOME)
         }
     }
@@ -94,7 +112,7 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
     }
     fun merge(value: BpRoom) {
         val old = online
-        if (old == null || old.code != value.code || value.revision >= old.revision) {
+        if (old == null || old.code != value.code || old.spectator != value.spectator || value.revision >= old.revision) {
             online = value.copy(charts = value.charts ?: old?.takeIf { it.code == value.code }?.charts)
         }
     }
@@ -114,13 +132,25 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
             finally { busy = false }
         }
     }
-    LaunchedEffect(page, code, lifecycle) {
-        if (page == BpPage.ONLINE_ROOM && code.isNotEmpty()) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    LaunchedEffect(page, roomCode, watching, watchSession, lifecycle, owner) {
+        val spectator = watching != null
+        if (page == BpPage.ONLINE_ROOM && roomCode.isNotEmpty()) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val full = online?.code != code || online?.charts == null
+                val full = online?.code != roomCode || online?.charts == null || online?.spectator != spectator
                 if (!full && online?.phase in listOf("done", "expired", "archived")) break
                 try {
-                    merge(repo.bpRoom(code, if (full) "?full=true" else ""))
+                    val operation = when {
+                        spectator && full -> "?watch=true&full=true"
+                        spectator -> "?watch=true"
+                        full -> "?full=true"
+                        else -> ""
+                    }
+                    val snapshot = repo.bpRoom(roomCode, operation)
+                    if (snapshot.spectator != spectator) {
+                        connectionError = "服务器尚未支持观战"
+                        break
+                    }
+                    merge(snapshot)
                     connectionError = null
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
@@ -133,7 +163,12 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
     }
     BackHandler { back() }
     BpScene(songSearch = if (state.isOffline) null else repo::searchAchievementSongs) {
-        FeatureScaffold("Ban & Pick", onBack = ::back) {
+        val currentOnline = online?.takeIf {
+            page == BpPage.ONLINE_ROOM && it.code == roomCode && it.spectator == (watching != null)
+        }
+        FeatureScaffold("Ban & Pick", onBack = ::back, actions = {
+            currentOnline?.let { BpWatchStatus(it) }
+        }) {
             Column {
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 (error ?: connectionError)?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = AppDanger) }
@@ -143,6 +178,7 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
                             { navigate(BpPage.LOCAL_SETUP) }, { navigate(BpPage.ONLINE) },
                             { navigate(BpPage.LOCAL_ROOM) }, { navigate(BpPage.CREATE) },
                             { navigate(BpPage.JOIN) }, { online = null; navigate(BpPage.ONLINE_ROOM) },
+                            watch = { navigate(BpPage.WATCH) },
                             deleteRecent = {
                                 if (target == BpPage.ONLINE) {
                                     prefs.edit().remove(lastCode).apply()
@@ -154,17 +190,19 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
                                     local = null
                                 }
                             })
+                        BpPage.WATCH -> BpWatch(::watch)
                         BpPage.JOIN -> BpJoin(busy) { joinCode, password, nickname ->
                             request { repo.bpRoom(joinCode, "/join", buildJsonObject {
                                 put("password", password)
                                 put("nickname", nickname)
                             }) }
                         }
-                        BpPage.CREATE, BpPage.LOCAL_SETUP -> BpSetup(catalog, target == BpPage.CREATE, busy, local?.phase?.let { it!="done" } == true) { rules, pool, starts, ends, password, requestId, names ->
+                        BpPage.CREATE, BpPage.LOCAL_SETUP -> BpSetup(catalog, target == BpPage.CREATE, busy, local?.phase?.let { it!="done" } == true) { rules, pool, starts, ends, password, requestId, names, allowSpectators ->
                             if (target == BpPage.CREATE) request {
                                 repo.bpRoom("", body = buildJsonObject {
                                     put("rules", bpJson.encodeToJsonElement(rules))
                                     put("requestId", requestId)
+                                    put("allowSpectators", allowSpectators)
                                     names.singleOrNull()?.let { put("hostNickname", it) }
                                     put("starts", starts); put("ends", ends); put("password", password)
                                 }).also {
@@ -179,12 +217,12 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
                         }
                         BpPage.LOCAL_ROOM, BpPage.ONLINE_ROOM -> {
                             val isLocal = target == BpPage.LOCAL_ROOM
-                            val room = if (isLocal) local else online?.takeIf { it.code == code }
+                            val room = if (isLocal) local else currentOnline
                             if (room == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 if (connectionError == null) CircularProgressIndicator() else TextButton(onClick = ::back) { Text("返回") }
                             } else BpBoard(room, busy, songInfo) { player, slot ->
                                 if (isLocal) saveLocal(room.localMove(player, slot))
-                                else request { repo.bpRoom(room.code, "/action", buildJsonObject {
+                                else if (!room.readOnly) request { repo.bpRoom(room.code, "/action", buildJsonObject {
                                     put("revision", room.revision); put("kind", room.phase); slot?.let { put("slot", it) }
                                 }) }
                             }
@@ -198,7 +236,7 @@ internal fun BanPickPage(state: AppUiState, onExit: () -> Unit) {
 
 @Composable
 internal fun BpLobby(online: Boolean, local: BpRoom?, code: String, setup: () -> Unit, network: () -> Unit,
-    resume: () -> Unit, create: () -> Unit, join: () -> Unit, reconnect: () -> Unit, deleteRecent: () -> Unit) {
+    resume: () -> Unit, create: () -> Unit, join: () -> Unit, reconnect: () -> Unit, watch: () -> Unit, deleteRecent: () -> Unit) {
     var deleting by rememberSaveable(online, code, local?.revision) { mutableStateOf(false) }
     if (deleting) {
         AlertDialog(
@@ -222,6 +260,7 @@ internal fun BpLobby(online: Boolean, local: BpRoom?, code: String, setup: () ->
             } else {
                 BpEntry("创建房间", "担任裁判或作为选手参赛", Icons.Default.Add, AppAccent, create)
                 BpEntry("加入房间", "使用六位加入码参赛", Icons.AutoMirrored.Filled.Login, BpGreen, join)
+                BpEntry("观战房间", "输入六位房间号", Icons.Default.Visibility, BpCyan, watch)
             }
             if (if (online) code.isNotEmpty() else local != null) {
                 Text("最近对局", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
@@ -298,6 +337,21 @@ internal fun BpJoin(busy: Boolean, join: (String, String, String) -> Unit) {
             BpNicknameField(nickname, "选手昵称") { nickname = it }
             BpPassword(password) { password = it }
             BpPrimary("加入房间", enabled = !busy && code.length == 6 && nickname.isNotBlank()) { join(code, password, nickname.trim()) }
+        }
+    }
+}
+
+@Composable
+internal fun BpWatch(watch: (String) -> Unit) {
+    var number by rememberSaveable { mutableStateOf("") }
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), contentAlignment = Alignment.TopCenter) {
+        BpPanel(Modifier.widthIn(max = 520.dp)) {
+            Text("观战房间", style = MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(number, { value ->
+                number = bpWatchCode(value) ?: value.filter { it in '0'..'9' }.take(6)
+            }, Modifier.fillMaxWidth(), label = { Text("房间号") }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+            BpPrimary("进入观战", enabled = number.length == 6) { watch(number) }
         }
     }
 }

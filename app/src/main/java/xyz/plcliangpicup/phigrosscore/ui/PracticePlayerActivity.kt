@@ -1,9 +1,13 @@
 package xyz.plcliangpicup.phigrosscore.ui
 
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -11,15 +15,12 @@ import xyz.plcliangpicup.phigrosscore.data.PracticeCharts
 import java.io.File
 
 class PracticePlayerActivity : ComponentActivity() {
+    private val transparentBars = SystemBarStyle.dark(Color.TRANSPARENT)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        requestFastestDisplayMode()
+        configurePlayerWindow()
         val isDarkTheme = getSharedPreferences("app_preferences", MODE_PRIVATE).getBoolean("dark_theme", false)
         val pezFile = intent.getStringExtra(EXTRA_CHART_PATH)?.let(::File)
         val chartSource = intent.getStringExtra(EXTRA_CHART_SOURCE)?.let { PracticeCharts.decodeSource(it) }
@@ -37,12 +38,28 @@ class PracticePlayerActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        requestFastestDisplayMode()
+        configurePlayerWindow()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) requestFastestDisplayMode()
+        if (hasFocus) configurePlayerWindow()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        configurePlayerWindow()
+    }
+
+    private fun configurePlayerWindow() {
+        // Rotation and focus changes can restore the system bars after onCreate.
+        // AndroidX also enables drawing into the landscape display cutout.
+        enableEdgeToEdge(statusBarStyle = transparentBars, navigationBarStyle = transparentBars)
+        requestFastestDisplayMode()
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun requestFastestDisplayMode() {

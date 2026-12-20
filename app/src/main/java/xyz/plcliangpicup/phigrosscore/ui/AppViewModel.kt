@@ -201,6 +201,7 @@ class AppViewModel(internal val repository: AppRepository) : ViewModel() {
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+    internal val pendingBpWatch = MutableStateFlow<String?>(null)
     private var qrJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
